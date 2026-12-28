@@ -18,7 +18,7 @@ pub fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool)
 
     let cmd: std.sys.Command = std.sys.command(bin)
     let cmds: Vec<str> = subfinder_command(domain, all_sources)
-    let i: u64 = 0
+    let i: u64 = 1
     while i < cmds.len() {
         std.sys.arg(mut cmd, cmds[i])
         i += 1
