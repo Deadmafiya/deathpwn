@@ -65,8 +65,6 @@ pub fn parse_args(argv: Vec<str>) -> Result<Args, str> {
             }
             model = .Some(argv[idx].clone())
             idx += 1
-        } else if tok == "--json" {
-            idx += 1
         } else if tok == "--version" || tok == "--help" || tok == "-h" {
             idx += 1
         } else if tok.starts_with("-") {
@@ -111,7 +109,7 @@ priv fn get_bool_field(json: str, key: str) -> bool {
     }
 }
 
-pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { std.sys.IoError } {
+pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client, std.sys.Env } fails { std.sys.IoError } {
     // Early version/help handling.
     let n: u64 = argv.len()
     let i: u64 = 0
@@ -148,6 +146,18 @@ pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { std
             if t.is_empty() { deathpwn.config.model() } else { t }
         }
         .None => deathpwn.config.model()
+    }
+
+    let effective_output_dir: Option<str> = args.output_dir.clone()
+    let effective_output_dir: Option<str> = if args.output is .None {
+        let cfg_dir: str = deathpwn.config.output_dir()
+        if !std.text.trim(cfg_dir).is_empty() && effective_output_dir is .None {
+            .Some(cfg_dir)
+        } else {
+            effective_output_dir.clone()
+        }
+    } else {
+        effective_output_dir.clone()
     }
 
     // Call LLM.
@@ -217,7 +227,7 @@ pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { std
             return 2
         }
 
-        let output_path: str = deathpwn.output.resolve_output_path(target_host.clone(), args.output.clone(), args.output_dir.clone(), "-dirb.txt")
+        let output_path: str = deathpwn.output.resolve_output_path(target_host.clone(), args.output.clone(), effective_output_dir.clone(), "-dirb.txt")
 
         if args.dry_run {
             std.sys.Stdio.write_out("DRY-RUN dirb https://${target_host}\n")?
@@ -279,7 +289,7 @@ pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { std
         let llm_all: bool = get_bool_field(args_str.clone(), "all_sources")
         if llm_all { all_sources = true }
 
-        let output_path: str = deathpwn.output.resolve_output_path(domain.clone(), args.output.clone(), args.output_dir.clone(), "-subdomains.txt")
+        let output_path: str = deathpwn.output.resolve_output_path(domain.clone(), args.output.clone(), effective_output_dir.clone(), "-subdomains.txt")
 
         if args.dry_run {
             std.sys.Stdio.write_out("DRY-RUN subfinder -d ${domain}\n")?
