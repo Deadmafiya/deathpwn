@@ -117,23 +117,20 @@ pub fn extract_domain_from_text(text: str) -> Option<str> {
         let n: u64 = text.len()
         while i < n {
             let b: u8 = text.byte(i)
-            if b == 32 || b == 9 || b == 10 || b == 13 { break }
-            if b >= 128 { break }
-            std.text.push_byte(mut cand, b)
+            if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 46 || b == 45 {
+                std.text.push_byte(mut cand, b)
+            } else {
+                break
+            }
             i += 1
         }
         let norm: str = normalize_domain(cand)
-        if !norm.is_empty() { return .Some(norm) }
+        if !norm.is_empty() && validate_domain(norm) { return .Some(norm) }
     }
 
-    let parts: Vec<str> = text.split(" ")
-    let pi: u64 = 0
-    while pi < parts.len() {
-        let norm: str = normalize_domain(parts[pi])
-        if !norm.is_empty() && validate_domain(norm) {
-            return .Some(norm)
-        }
-        pi += 1
+    match find_domain_token(text) {
+        .Some(norm) => { return .Some(norm) }
+        .None => {}
     }
     .None
 }
@@ -143,6 +140,62 @@ priv fn find_substr(s: str, needle: str) -> Option<u64> {
         let i: u64 = std.text.find(s, needle)?
         .Some(i)
     } catch { NotFound { .. } => .None }
+}
+
+
+priv fn find_from(s: str, needle: str, from: u64) -> Option<u64> {
+    try {
+        let i: u64 = std.text.find_from(s, needle, from)?
+        .Some(i)
+    } catch { NotFound { .. } => .None }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+}
+
+priv fn is_domain_char(b: u8) -> bool {
+    (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45
+}
+
+priv fn find_domain_token(text: str) -> Option<str> {
+    let low: str = std.text.lower(text)
+    let n: u64 = low.len()
+    let i: u64 = 0
+    while i < n {
+        let prev_word: bool = if i > 0 { is_word_byte(low.byte(i - 1)) } else { false }
+        if !prev_word {
+            let b0: u8 = low.byte(i)
+            let start_alnum: bool = (b0 >= 97 && b0 <= 122) || (b0 >= 48 && b0 <= 57)
+            if start_alnum {
+                let j: u64 = i
+                while j < n {
+                    let cb: u8 = low.byte(j)
+                    let dc: bool = (cb >= 97 && cb <= 122) || (cb >= 48 && cb <= 57) || cb == 46 || cb == 45
+                    if !dc { break }
+                    j += 1
+                }
+                let cand: str = ""
+                let k: u64 = i
+                while k < j {
+                    let cb: u8 = low.byte(k)
+                    if (cb >= 97 && cb <= 122) || (cb >= 48 && cb <= 57) || cb == 46 || cb == 45 {
+                        std.text.push_byte(mut cand, cb)
+                    }
+                    k += 1
+                }
+                let norm: str = normalize_domain(cand)
+                if !norm.is_empty() && validate_domain(norm) {
+                    let next_word: bool = if j < n { is_word_byte(low.byte(j)) } else { false }
+                    if !next_word {
+                        return .Some(norm)
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    .None
 }
 
 pub fn looks_like_subdomain_request(text: str) -> bool {
@@ -172,11 +225,20 @@ pub fn looks_like_dirb_request(text: str) -> bool {
     let low: str = std.text.lower(text)
     let nospace: str = remove_spaces(low)
     if nospace.contains("dirb") { return true }
-    if low.contains("director") {
-        if low.contains("brute") || low.contains("enum") || low.contains("scan") || low.contains("discover") {
-            return true
-        }
-    }
+
+    let has_directory: bool = find_substr(low, "directory") is .Some(_) || find_substr(low, "directories") is .Some(_)
+    if !has_directory { return false }
+
+    if low.contains("brute") { return true }
+
+    let dir_idx: u64 = 0
+    if find_substr(low, "directory") is .Some(i) { dir_idx = i }
+    else if find_substr(low, "directories") is .Some(i) { dir_idx = i }
+
+    if find_from(low, "enum", dir_idx) is .Some(_) { return true }
+    if find_from(low, "scan", dir_idx) is .Some(_) { return true }
+    if find_from(low, "discover", dir_idx) is .Some(_) { return true }
+
     false
 }
 
