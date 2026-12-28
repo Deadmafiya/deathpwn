@@ -1,0 +1,224 @@
+namespace deathpwn.decider
+
+pub struct DeciderError {
+    message: str
+}
+
+priv fn escape_json_str(s: str) -> str {
+    let out: str = ""
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b == 34 {
+            std.text.push(mut out, "\\\"")
+        } else if b == 92 {
+            std.text.push(mut out, "\\\\")
+        } else if b == 10 {
+            std.text.push(mut out, "\\n")
+        } else if b == 13 {
+            std.text.push(mut out, "\\r")
+        } else if b == 9 {
+            std.text.push(mut out, "\\t")
+        } else if b == 8 {
+            std.text.push(mut out, "\\b")
+        } else if b == 12 {
+            std.text.push(mut out, "\\f")
+        } else if b < 32 {
+            std.text.push(mut out, "\\u00")
+            let hex: str = "0123456789abcdef"
+            std.text.push(mut out, hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1].clone())
+            std.text.push(mut out, hex[(b & 15).to_u64()..(b & 15).to_u64() + 1].clone())
+        } else {
+            std.text.push(mut out, s[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn tokenize(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_space(s.byte(i)) { i += 1 }
+        if i >= n { break }
+        let start: u64 = i
+        while i < n && !is_space(s.byte(i)) { i += 1 }
+        out.push(s[start..i].clone())
+    }
+    out
+}
+
+priv fn build_url() -> str needs { std.sys.Env } {
+    let base: str = std.text.trim(deathpwn.config.nvidia_base_url())
+    while base.ends_with("/") {
+        base = base[0..base.len() - 1].clone()
+    }
+    if base.ends_with("/v1") {
+        "${base}/decisions"
+    } else {
+        "${base}/v1/decisions"
+    }
+}
+
+priv fn do_request(url: str, body: str, timeout_ms: u64, api_key: str) -> Option<(u16, str)> needs { http.Client } {
+    let req0: http.ClientRequest = http.ClientRequest.post(url)
+        .with_text_body(body)
+        .with_timeout(http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms })
+    let req1: http.ClientRequest = if api_key.is_empty() {
+        req0
+    } else {
+        try { req0.with_header("Authorization", "Bearer ${api_key}")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
+    }
+    let req: http.ClientRequest = try { req1.with_header("Content-Type", "application/json")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
+    let r: http.ClientResponse = try { http.Client.execute(req)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
+    let t: str = try { r.text()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
+    .Some((r.status, t))
+}
+
+priv fn build_function_body(state: str, criteria: str) -> str needs { std.sys.Env } {
+    let esc_state: str = escape_json_str(state)
+    let esc_model: str = escape_json_str(deathpwn.config.decider_model())
+    let crit: str = std.text.trim(criteria)
+    if crit.is_empty() { crit = "{}" }
+    let out: str = ""
+    std.text.push(mut out, "{\"model\":\"")
+    std.text.push(mut out, esc_model)
+    std.text.push(mut out, "\",\"state\":\"")
+    std.text.push(mut out, esc_state)
+    std.text.push(mut out, "\",\"questions\":{\"function\":{\"type\":\"choice\",\"instructions\":\"Select the function to run for the given state.\",\"criteria\":")
+    std.text.push(mut out, crit)
+    std.text.push(mut out, "}}}")
+    out
+}
+
+priv fn build_input_word_body(state: str, expected_type: str, word_count: u64) -> str needs { std.sys.Env } {
+    let esc_state: str = escape_json_str(state)
+    let esc_model: str = escape_json_str(deathpwn.config.decider_model())
+    let esc_type: str = escape_json_str(expected_type)
+    let words: Vec<str> = tokenize(state)
+    let crit: str = "{"
+    let first: bool = true
+    let i: u64 = 1
+    while i <= word_count {
+        if !first {
+            std.text.push(mut crit, ",")
+        }
+        first = false
+        let desc: str = ""
+        if i <= words.len() {
+            match words.get_cloned(i - 1) {
+                .Some(w) => { desc = escape_json_str(w) }
+                .None => { desc = "" }
+            }
+        }
+        std.text.push(mut crit, "\"")
+        std.text.push(mut crit, "${i}")
+        std.text.push(mut crit, "\":\"")
+        std.text.push(mut crit, desc)
+        std.text.push(mut crit, "\"")
+        i += 1
+    }
+    if !first {
+        std.text.push(mut crit, ",")
+    }
+    std.text.push(mut crit, "\"None\":\"None\"")
+    std.text.push(mut crit, "}")
+    let out: str = ""
+    std.text.push(mut out, "{\"model\":\"")
+    std.text.push(mut out, esc_model)
+    std.text.push(mut out, "\",\"state\":\"")
+    std.text.push(mut out, esc_state)
+    std.text.push(mut out, "\",\"questions\":{\"input_word\":{\"type\":\"choice\",\"instructions\":\"Which word in the state is the ")
+    std.text.push(mut out, esc_type)
+    std.text.push(mut out, "?\",\"criteria\":")
+    std.text.push(mut out, crit)
+    std.text.push(mut out, "}}}")
+    out
+}
+
+pub fn decide_function(state: str, functions: Vec<str>, criteria: str) -> Result<str, DeciderError> needs { http.Client, std.sys.Env } {
+    let url: str = build_url()
+    let body: str = build_function_body(state.clone(), criteria.clone())
+    let tmo: u64 = deathpwn.config.timeout_ms()
+    let api_key: str = deathpwn.config.nvidia_api_key()
+
+    let result: Option<(u16, str)> = do_request(url.clone(), body.clone(), tmo, api_key.clone())
+    if result is .None {
+        result = do_request(url.clone(), body.clone(), tmo, api_key.clone())
+    }
+    match result {
+        .None => { return .Err(DeciderError { message: "decider request failed" }) }
+        .Some(pair) => {
+            let (status, resp_text) = pair
+            if status < 200 || status >= 300 {
+                return .Err(DeciderError { message: "decider http status ${status}" })
+            }
+            let root: std.json.Value = try { std.json.Value.parse(resp_text)? } catch { std.json.Bad { .. } => { return .Err(DeciderError { message: "invalid json response" }) } }
+            let answers: std.json.Value = try { root.get("answers")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing answers" }) } }
+            let q: std.json.Value = try { answers.get("function")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing function answer" }) } }
+            let choice_val: std.json.Value = try { q.get("choice")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing choice" }) } }
+            let choice: str = match choice_val.as_str() {
+                .Some(s) => s.clone(),
+                .None => { return .Err(DeciderError { message: "choice not string" }) }
+            }
+            let found: bool = false
+            let i: u64 = 0
+            while i < functions.len() {
+                if functions[i].clone() == choice {
+                    found = true
+                    break
+                }
+                i += 1
+            }
+            if !found {
+                return .Err(DeciderError { message: "decider chose unknown function ${choice}" })
+            }
+            .Ok(choice)
+        }
+    }
+}
+
+pub fn decide_input_word(state: str, expected_type: str, word_count: u64) -> Result<Option<u64>, DeciderError> needs { http.Client, std.sys.Env } {
+    let url: str = build_url()
+    let body: str = build_input_word_body(state.clone(), expected_type.clone(), word_count)
+    let tmo: u64 = deathpwn.config.timeout_ms()
+    let api_key: str = deathpwn.config.nvidia_api_key()
+
+    let result: Option<(u16, str)> = do_request(url.clone(), body.clone(), tmo, api_key.clone())
+    if result is .None {
+        result = do_request(url.clone(), body.clone(), tmo, api_key.clone())
+    }
+    match result {
+        .None => { return .Err(DeciderError { message: "decider request failed" }) }
+        .Some(pair) => {
+            let (status, resp_text) = pair
+            if status < 200 || status >= 300 {
+                return .Err(DeciderError { message: "decider http status ${status}" })
+            }
+            let root: std.json.Value = try { std.json.Value.parse(resp_text)? } catch { std.json.Bad { .. } => { return .Err(DeciderError { message: "invalid json response" }) } }
+            let answers: std.json.Value = try { root.get("answers")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing answers" }) } }
+            let q: std.json.Value = try { answers.get("input_word")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing input_word answer" }) } }
+            let choice_val: std.json.Value = try { q.get("choice")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing choice" }) } }
+            let choice: str = match choice_val.as_str() {
+                .Some(s) => s.clone(),
+                .None => { return .Err(DeciderError { message: "choice not string" }) }
+            }
+            let trimmed: str = std.text.trim(choice)
+            if std.text.lower(trimmed) == "none" {
+                return .Ok(.None)
+            }
+            let idx: u64 = try { std.num.parse_u64(trimmed)? } catch { std.Malformed { .. } => { return .Err(DeciderError { message: "invalid index" }) }, std.Overflow { .. } => { return .Err(DeciderError { message: "invalid index" }) } }
+            if idx < 1 || idx > word_count {
+                return .Err(DeciderError { message: "index out of range" })
+            }
+            .Ok(.Some(idx))
+        }
+    }
+}
