@@ -1,0 +1,80 @@
+namespace deathpwn.tools
+
+pub struct ToolError {
+    message: str
+}
+
+pub struct ToolNotFound {
+    message: str
+}
+
+pub struct ToolExecutionError {
+    message: str
+}
+
+pub fn run_tool(name: str, value: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
+    if name == "subfinder" {
+        return run_subfinder(value, output, all_sources, verbose)?
+    }
+    if name == "dirb" {
+        return run_dirb(value, output, verbose)?
+    }
+    fail ToolError { message: "unknown tool: ${name}" }
+}
+
+priv fn spawn_error_message(bin: str, e: std.sys.IoError) -> str {
+    if e.kind is .NotFound {
+        if bin == "subfinder" {
+            return "subfinder not found. Install: pacman -S subfinder"
+        }
+        return "dirb not found. Install: pacman -S dirb"
+    }
+    "${bin}: ${e}"
+}
+
+priv fn find_byte(s: str, b: u8) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == b { return i }
+        i += 1
+    }
+    n
+}
+
+priv fn find_substr(s: str, needle: str) -> u64 {
+    // returns index or s.len() if not found
+    let n: u64 = s.len()
+    let m: u64 = needle.len()
+    if m == 0 { return 0 }
+    if m > n { return n }
+    let i: u64 = 0
+    while i + m <= n {
+        let ok: bool = true
+        let j: u64 = 0
+        while j < m {
+            if s.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1
+        }
+        if ok { return i }
+        i += 1
+    }
+    n
+}
+
+priv fn first_of(s: str, start: u64, chars: str) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = start
+    while i < n {
+        let b: u8 = s.byte(i)
+        let found: bool = false
+        let c: u64 = 0
+        while c < chars.len() {
+            if b == chars.byte(c) { found = true; break }
+            c += 1
+        }
+        if found { return i }
+        i += 1
+    }
+    n
+}

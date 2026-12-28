@@ -1,0 +1,124 @@
+namespace deathpwn.tools
+
+pub fn subfinder_command(domain: str, all_sources: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("subfinder")
+    out.push("-d")
+    out.push(domain.clone())
+    out.push("-silent")
+    if all_sources {
+        out.push("-all")
+    }
+    out
+}
+
+priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
+    let bin: str = deathpwn.config.subfinder_bin()
+    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+
+    let cmd: std.sys.Command = std.sys.command(bin)
+    let cmds: Vec<str> = subfinder_command(domain, all_sources)
+    let i: u64 = 0
+    while i < cmds.len() {
+        std.sys.arg(mut cmd, cmds[i])
+        i += 1
+    }
+
+    let child: std.sys.PipeChild = try {
+        std.sys.spawn_stdin(cmd)?
+    } catch {
+        e => {
+            if e.kind is .NotFound {
+                fail ToolNotFound { message: spawn_error_message(bin, e) }
+            }
+            fail ToolExecutionError { message: spawn_error_message(bin, e) }
+        }
+    }
+    std.sys.PipeChild.close_stdin(mut child)
+
+    provide { std.sys.Signals.Live } {
+        let sigs: Vec<std.sys.Signal> = []
+        sigs.push(std.sys.Signal.Int)
+        let watcher: std.sys.SignalWatcher = try { std.sys.Signals.open(sigs)? } catch { e => { std.sys.PipeChild.abort(move child); fail ToolExecutionError { message: "${e}" } } }
+        defer { let _ = std.sys.SignalWatcher.close(move watcher) ?? () }
+
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let pending: str = ""
+        let processed: u64 = 0
+        let count: u64 = 0
+        let file_content: str = ""
+
+        loop {
+            let was_timeout: bool = false
+            let n: u64 = try {
+                std.sys.PipeChild.read_within(mut child, mut buf, 100000000)?
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind is .TimedOut {
+                        was_timeout = true
+                        0u64
+                    } else {
+                        std.sys.PipeChild.abort(move child)
+                        fail ToolExecutionError { message: "failed to read subfinder output" }
+                    }
+                }
+            }
+            if was_timeout {
+                let got_sig: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(watcher)? } catch { std.sys.IoError { .. } => .None }
+                if got_sig is .Some(std.sys.Signal.Int) {
+                    std.sys.PipeChild.abort(move child)
+                    let _ = deathpwn.output.ensure_parent(output) ?? ()
+                    let _ = std.sys.Fs.write_atomic(output, file_content) ?? ()
+                    fail ToolError { message: "interrupted" }
+                }
+                continue
+            }
+            if n == 0 { break }
+            let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
+            processed = buf.len()
+            pending = "${pending}${chunk}"
+            loop {
+                let nl_idx: u64 = find_byte(pending, 10)
+                if nl_idx == pending.len() { break }
+                let line_raw: str = pending[0..nl_idx].clone()
+                pending = pending[nl_idx + 1..].clone()
+                let line: str = std.text.trim(line_raw)
+                if line.is_empty() { continue }
+                file_content = "${file_content}${line}\n"
+                count += 1
+            }
+        }
+
+        let rem: str = std.text.trim(pending)
+        if !rem.is_empty() {
+            file_content = "${file_content}${rem}\n"
+            count += 1
+        }
+
+        let out: std.sys.Output = try { std.sys.PipeChild.close(move child)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        let stderr_text: str = out.stderr
+        match out.status {
+            std.sys.Exit.Code { code } => {
+                if code != 0u8 && count == 0 {
+                    fail ToolExecutionError { message: "subfinder exited with code ${code}: ${stderr_text}" }
+                }
+            }
+            std.sys.Exit.Signal { number } => {
+                if count == 0 {
+                    fail ToolExecutionError { message: "subfinder killed by signal ${number}: ${stderr_text}" }
+                }
+            }
+            std.sys.Exit.Unknown => {}
+        }
+
+        try { std.sys.Stdio.write_out(file_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        if count == 0 {
+            try { std.sys.Stdio.write_out("[!] No subdomains found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        }
+
+        try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+
+        count
+    }
+}

@@ -8,7 +8,7 @@ dist/
 *.dylib
 
 # Compiled binary
-deathpwn
+/deathpwn
 
 # Misc
 .DS_Store

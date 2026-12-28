@@ -1,0 +1,5 @@
+namespace deathpwn.llm
+
+pub fn tools_json() -> str {
+    "[{\"type\":\"function\",\"function\":{\"name\":\"subfinder\",\"description\":\"discover subdomains\",\"parameters\":{\"type\":\"object\",\"properties\":{\"domain\":{\"type\":\"string\"},\"all_sources\":{\"type\":\"boolean\"}},\"required\":[\"domain\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"dirb\",\"description\":\"directory bruteforce\",\"parameters\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}}]"
+}
