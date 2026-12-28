@@ -112,6 +112,10 @@ pub fn dirb_bin() -> str {
     "dirb"
 }
 
+pub fn nmap_bin() -> str {
+    "nmap"
+}
+
 pub fn nvidia_api_key() -> str needs { std.sys.Env } {
     match env_first(["NVIDIA_API_KEY", "DEATHPWN_NVIDIA_API_KEY", "DEATHPWN_API_KEY"]) {
         .Some(v) => v

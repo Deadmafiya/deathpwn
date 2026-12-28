@@ -32,3 +32,30 @@ test "dirb hit detection" {
 test "dirb hit directory" {
     assert is_dirb_hit("==> DIRECTORY: https://example.com/admin/", "example.com")
 }
+
+test "tool specs count" {
+    let specs = tool_specs()
+    assert specs.len() == 3
+}
+
+test "tool by name subfinder" {
+    let s = tool_by_name("subfinder")
+    let .Some(spec) = s else { assert false; return }
+    assert spec.name == "subfinder"
+    assert spec.input_type == "domain"
+    assert spec.needs_input
+    assert spec.suffix == "-subdomains.txt"
+    assert spec.description.len() > 0
+}
+
+test "tool by name missing" {
+    let s = tool_by_name("nope")
+    assert s is .None
+}
+
+test "nmap command" {
+    let c = nmap_command("127.0.0.1")
+    assert c.len() == 2
+    assert c[0] == "nmap"
+    assert c[1] == "127.0.0.1"
+}

@@ -61,7 +61,7 @@ pub fn is_dirb_hit(line: str, target: str) -> bool {
     false
 }
 
-priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
+pub fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
     let bin: str = deathpwn.config.dirb_bin()
     let url: str = dirb_url(target)
     if url.is_empty() {

@@ -248,7 +248,7 @@ pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client, std.sys.Env,
         let interrupted: bool = false
         let fail_msg: str = ""
         count = try {
-            deathpwn.tools.run_tool("dirb", target_host.clone(), output_path.clone(), false, args.verbose)?
+            deathpwn.tools.run_tool("dirb", target_host.clone(), output_path.clone(), args.verbose)?
         } catch {
             deathpwn.tools.ToolNotFound { message, .. } => { fail_msg = message; tool_failed = true; 0 }
             deathpwn.tools.ToolExecutionError { message, .. } => { fail_msg = message; tool_failed = true; 0 }
@@ -310,7 +310,7 @@ pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client, std.sys.Env,
         let interrupted: bool = false
         let fail_msg: str = ""
         count = try {
-            deathpwn.tools.run_tool("subfinder", domain.clone(), output_path.clone(), all_sources, args.verbose)?
+            deathpwn.tools.run_subfinder(domain.clone(), output_path.clone(), all_sources, args.verbose)?
         } catch {
             deathpwn.tools.ToolNotFound { message, .. } => { fail_msg = message; tool_failed = true; 0 }
             deathpwn.tools.ToolExecutionError { message, .. } => { fail_msg = message; tool_failed = true; 0 }

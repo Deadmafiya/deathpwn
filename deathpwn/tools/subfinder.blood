@@ -12,7 +12,7 @@ pub fn subfinder_command(domain: str, all_sources: bool) -> Vec<str> {
     out
 }
 
-priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
+pub fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
     let bin: str = deathpwn.config.subfinder_bin()
     try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
 

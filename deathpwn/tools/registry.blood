@@ -12,12 +12,66 @@ pub struct ToolExecutionError {
     message: str
 }
 
-pub fn run_tool(name: str, value: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
+pub struct ToolSpec {
+    name: str,
+    description: str,
+    input_type: str,
+    needs_input: bool,
+    suffix: str
+}
+
+pub fn tool_specs() -> Vec<ToolSpec> {
+    let out: Vec<ToolSpec> = []
+    out.push(ToolSpec {
+        name: "subfinder",
+        description: "Passively discover subdomains for a target domain. Use when the user asks for subdomains, subs, or subfinder.",
+        input_type: "domain",
+        needs_input: true,
+        suffix: "-subdomains.txt"
+    })
+    out.push(ToolSpec {
+        name: "dirb",
+        description: "Bruteforce directories and files on a website host or URL. Use when the user asks for directory bruteforce, enumeration, or dirb.",
+        input_type: "URL/host",
+        needs_input: true,
+        suffix: "-dirb.txt"
+    })
+    out.push(ToolSpec {
+        name: "nmap",
+        description: "Scan ports on a host or IPv4 address. Use when the user asks for port scanning, nmap, or open ports.",
+        input_type: "IPv4 address",
+        needs_input: true,
+        suffix: "-nmap.txt"
+    })
+    out
+}
+
+pub fn tool_by_name(name: str) -> Option<ToolSpec> {
+    let specs: Vec<ToolSpec> = tool_specs()
+    let i: u64 = 0
+    while i < specs.len() {
+        match specs.get_cloned(i) {
+            .Some(s) => {
+                if s.name == name {
+                    return .Some(s)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn run_tool(name: str, input: str, output: str, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
     if name == "subfinder" {
-        return run_subfinder(value, output, all_sources, verbose)?
+        return run_subfinder(input, output, false, verbose)?
     }
     if name == "dirb" {
-        return run_dirb(value, output, verbose)?
+        return run_dirb(input, output, verbose)?
+    }
+    if name == "nmap" {
+        return run_nmap(input, output, verbose)?
     }
     fail ToolError { message: "unknown tool: ${name}" }
 }
@@ -27,7 +81,13 @@ priv fn spawn_error_message(bin: str, e: std.sys.IoError) -> str {
         if bin == "subfinder" {
             return "subfinder not found. Install: pacman -S subfinder"
         }
-        return "dirb not found. Install: pacman -S dirb"
+        if bin == "dirb" {
+            return "dirb not found. Install: pacman -S dirb"
+        }
+        if bin == "nmap" {
+            return "nmap not found. Install: pacman -S nmap"
+        }
+        return "${bin} not found"
     }
     "${bin}: ${e}"
 }
