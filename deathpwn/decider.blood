@@ -165,7 +165,7 @@ pub fn decide_function(state: str, functions: Vec<str>, criteria: str) -> Result
             let q: std.json.Value = try { answers.get("function")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing function answer" }) } }
             let choice_val: std.json.Value = try { q.get("choice")? } catch { NotFound { .. } => { return .Err(DeciderError { message: "missing choice" }) } }
             let choice: str = match choice_val.as_str() {
-                .Some(s) => s.clone(),
+                .Some(s) => std.text.trim(s).clone(),
                 .None => { return .Err(DeciderError { message: "choice not string" }) }
             }
             let found: bool = false
