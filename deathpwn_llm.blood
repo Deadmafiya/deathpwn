@@ -54,10 +54,15 @@ priv fn escape_json_str(s: str) -> str {
     out
 }
 
-priv fn build_request_body(user_text: str, model: str) -> str {
-    let sys: str = "You are DeathPWN, a bug bounty assistant. You have two tools: 1) subfinder(domain: string, all_sources?: boolean) - passively discovers subdomains for a target domain. 2) dirb(target: string) - bruteforces directories/files on a website. The user may give a bare domain (example.com), a URL (https://example.com/path), or a host with port (example.com:8080). For BOTH tools, always extract the bare hostname: lowercase, no scheme, path, port, query, or fragment - e.g. https://Example.COM/path -> example.com. Use subfinder when user wants subdomains (keywords: subdomain, subdomains, subs, subfinder - typos like subomains ok). Use dirb when user wants directory bruteforce (keywords: dirb, directory bruteforce/brute force, directory scan, directory enumeration, discover directories, bruteforce directories). For port scanning (keywords: scan ports, nmap, port scan), HTTP probing (httpx), nuclei, or greetings like hello - do NOT call any tool; respond that you cannot do that."
+priv fn build_request_body(user_text: str, model: str) -> str needs { std.sys.Env } {
+    let sys_raw: str = deathpwn.config.system_prompt()
+    let sys: str = escape_json_str(sys_raw)
     let esc_user: str = escape_json_str(user_text)
     let esc_model: str = escape_json_str(model)
+    let num_predict: u64 = deathpwn.config.num_predict()
+    let think_flag: bool = deathpwn.config.think()
+    let keep_alive: str = deathpwn.config.keep_alive()
+    let think_str: str = if think_flag { "true" } else { "false" }
     let out: str = ""
     std.text.push(mut out, "{\"model\":\"")
     std.text.push(mut out, esc_model)
@@ -68,15 +73,26 @@ priv fn build_request_body(user_text: str, model: str) -> str {
     std.text.push(mut out, "\"}],\"tools\":[")
     std.text.push(mut out, "{\"type\":\"function\",\"function\":{\"name\":\"subfinder\",\"description\":\"discover subdomains\",\"parameters\":{\"type\":\"object\",\"properties\":{\"domain\":{\"type\":\"string\"},\"all_sources\":{\"type\":\"boolean\"}},\"required\":[\"domain\"]}}},")
     std.text.push(mut out, "{\"type\":\"function\",\"function\":{\"name\":\"dirb\",\"description\":\"directory bruteforce\",\"parameters\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}}]")
-    std.text.push(mut out, ",\"stream\":false,\"think\":false,\"keep_alive\":\"30m\",\"options\":{\"temperature\":0,\"num_predict\":128}}")
+    std.text.push(mut out, ",\"stream\":false,\"think\":")
+    std.text.push(mut out, think_str)
+    std.text.push(mut out, ",\"keep_alive\":\"")
+    std.text.push(mut out, keep_alive)
+    std.text.push(mut out, "\",\"options\":{\"temperature\":0,\"num_predict\":")
+    std.text.push(mut out, "${num_predict}")
+    std.text.push(mut out, "}}")
     out
 }
 
-priv fn do_request(url: str, body: str) -> Option<(u16, str)> needs { http.Client } {
+priv fn do_request(url: str, body: str, timeout_ms: u64, api_key: str) -> Option<(u16, str)> needs { http.Client } {
     let req0: http.ClientRequest = http.ClientRequest.post(url)
         .with_text_body(body)
-        .with_timeout(http.ClientTimeout { connect_ms: 12000, headers_ms: 12000, total_ms: 12000, idle_ms: 12000 })
-    let req: http.ClientRequest = try { req0.with_header("Content-Type", "application/json")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
+        .with_timeout(http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms })
+    let req1: http.ClientRequest = if api_key.is_empty() {
+        req0
+    } else {
+        try { req0.with_header("Authorization", "Bearer ${api_key}")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
+    }
+    let req: http.ClientRequest = try { req1.with_header("Content-Type", "application/json")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
     let r: http.ClientResponse = try { http.Client.execute(req)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
     let t: str = try { r.text()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
     .Some((r.status, t))
@@ -239,12 +255,17 @@ priv fn try_parse_tool_call(root: std.json.Value) -> Option<ToolCall> {
     parse_content_tool_call(content_val)
 }
 
-pub fn call_llm(user_text: str, model: str) -> Option<ToolCall> needs { http.Client } fails { LlmError } {
-    let url: str = "http://127.0.0.1:11434/api/chat"
+pub fn call_llm(user_text: str, model: str) -> Option<ToolCall> needs { http.Client, std.sys.Env } fails { LlmError } {
+    let host: str = deathpwn.config.ollama_host()
+    let host: str = std.text.trim(host)
+    while host.ends_with("/") { host = host[0..host.len() - 1].clone() }
+    let url: str = "${host}/api/chat"
     let body: str = build_request_body(user_text, model)
-    let result: Option<(u16, str)> = do_request(url, body)
+    let tmo: u64 = deathpwn.config.timeout_ms()
+    let api_key: str = deathpwn.config.api_key()
+    let result: Option<(u16, str)> = do_request(url, body, tmo, api_key.clone())
     if result is .None {
-        result = do_request(url, body)
+        result = do_request(url, body, tmo, api_key.clone())
     }
     match result {
         .None => fail LlmError { message: "ollama request failed" },

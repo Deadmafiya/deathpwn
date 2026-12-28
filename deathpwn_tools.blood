@@ -75,7 +75,7 @@ pub fn is_dirb_hit(line: str, target: str) -> bool {
     if s.is_empty() { return false }
     if s.starts_with("+ ") { return true }
     if s.starts_with("==> DIRECTORY:") { return true }
-    if s.starts_with("==>") { return true }
+    if s.starts_with("==> DIRECTORY") { return true }
 
     let low: str = std.text.lower(s)
     let host: str = deathpwn.domain.normalize_domain(target)
@@ -96,7 +96,7 @@ pub fn run_tool(name: str, value: str, output: str, all_sources: bool, verbose: 
 }
 
 priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
-    let bin: str = "subfinder"
+    let bin: str = deathpwn.config.subfinder_bin()
     try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
 
     let cmd: std.sys.Command = std.sys.command(bin)
@@ -207,7 +207,7 @@ priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool
 }
 
 priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
-    let bin: str = "dirb"
+    let bin: str = deathpwn.config.dirb_bin()
     let url: str = dirb_url(target)
     if url.is_empty() {
         fail ToolError { message: "Could not build URL from target ${target}" }
@@ -240,7 +240,6 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
         let processed: u64 = 0
         let count: u64 = 0
         let file_content: str = ""
-        let print_content: str = ""
 
         loop {
             let was_timeout: bool = false
@@ -279,9 +278,9 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
                 file_content = "${file_content}${line_raw}\n"
                 if is_dirb_hit(line_raw, target) {
                     count += 1
-                    print_content = "${print_content}${line_raw}\n"
+                    try { std.sys.Stdio.write_out("${line_raw}\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { () } }
                 } else if verbose {
-                    print_content = "${print_content}${line_raw}\n"
+                    try { std.sys.Stdio.write_out("${line_raw}\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { () } }
                 }
             }
         }
@@ -291,9 +290,9 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
             file_content = "${file_content}${line_raw}\n"
             if is_dirb_hit(line_raw, target) {
                 count += 1
-                print_content = "${print_content}${line_raw}\n"
+                try { std.sys.Stdio.write_out("${line_raw}\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { () } }
             } else if verbose {
-                print_content = "${print_content}${line_raw}\n"
+                try { std.sys.Stdio.write_out("${line_raw}\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { () } }
             }
         }
 
@@ -313,7 +312,6 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
             std.sys.Exit.Unknown => {}
         }
 
-        try { std.sys.Stdio.write_out(print_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
         if count == 0 {
             try { std.sys.Stdio.write_out("[!] No directories/files found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
         }

@@ -1,0 +1,14 @@
+# Build artifacts
+target/
+build/
+dist/
+*.o
+*.a
+*.so
+*.dylib
+
+# Compiled binary
+deathpwn
+
+# Misc
+.DS_Store

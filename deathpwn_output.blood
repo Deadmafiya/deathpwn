@@ -1,6 +1,6 @@
 namespace deathpwn.output
 
-pub fn resolve_output_path(domain: str, output: Option<str>, output_dir: Option<str>, suffix: str) -> str {
+pub fn resolve_output_path(domain: str, output: Option<str>, output_dir: Option<str>, suffix: str) -> str needs { std.sys.Fs } {
     let default_name: str = "${domain}${suffix}"
 
     // Empty string is treated as not provided, matching Python truthiness.
@@ -14,9 +14,16 @@ pub fn resolve_output_path(domain: str, output: Option<str>, output_dir: Option<
     }
 
     if out_opt is .Some(raw) {
-        // Directory hint: trailing separator. Existence cannot be checked
-        // without Fs caps, so only trailing separators are honored.
-        if raw.ends_with("/") || raw.ends_with("\\") {
+        // Directory hint: trailing separator, or an existing directory.
+        let is_dir: bool = raw.ends_with("/") || raw.ends_with("\\")
+        if !is_dir {
+            let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(raw)?) } catch { std.sys.IoError { .. } => .None }
+            match st_opt {
+                .Some(st) => { if st.kind is std.sys.FileKind.Dir { is_dir = true } }
+                .None => {}
+            }
+        }
+        if is_dir {
             let base: str = strip_trailing_seps(raw)
             return join_path(base, default_name)
         }

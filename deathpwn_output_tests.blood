@@ -1,31 +1,52 @@
 namespace deathpwn.output
 
 test "output explicit file" {
-    assert resolve_output_path("example.com", .Some("/tmp/out.txt"), .None, "-subdomains.txt") == "/tmp/out.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .Some("/tmp/out.txt"), .None, "-subdomains.txt") == "/tmp/out.txt"
+    }
 }
 
 test "output dir hint trailing slash" {
-    assert resolve_output_path("example.com", .Some("/tmp/"), .None, "-subdomains.txt") == "/tmp/example.com-subdomains.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .Some("/tmp/"), .None, "-subdomains.txt") == "/tmp/example.com-subdomains.txt"
+    }
 }
 
 test "output dir hint trailing backslash" {
-    assert resolve_output_path("example.com", .Some("/tmp\\"), .None, "-subdomains.txt") == "/tmp/example.com-subdomains.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .Some("/tmp\\"), .None, "-subdomains.txt") == "/tmp/example.com-subdomains.txt"
+    }
 }
 
 test "output_dir" {
-    assert resolve_output_path("example.com", .None, .Some("/tmp/results"), "-dirb.txt") == "/tmp/results/example.com-dirb.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .None, .Some("/tmp/results"), "-dirb.txt") == "/tmp/results/example.com-dirb.txt"
+    }
 }
 
 test "output_dir trailing slash" {
-    assert resolve_output_path("example.com", .None, .Some("/tmp/results/"), "-dirb.txt") == "/tmp/results/example.com-dirb.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .None, .Some("/tmp/results/"), "-dirb.txt") == "/tmp/results/example.com-dirb.txt"
+    }
 }
 
 test "default uses cwd" {
-    assert resolve_output_path("example.com", .None, .None, "-subdomains.txt") == "example.com-subdomains.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .None, .None, "-subdomains.txt") == "example.com-subdomains.txt"
+    }
 }
 
 test "empty output treated as none" {
-    assert resolve_output_path("example.com", .Some(""), .None, "-subdomains.txt") == "example.com-subdomains.txt"
+    provide { std.sys.MemFs } {
+        assert resolve_output_path("example.com", .Some(""), .None, "-subdomains.txt") == "example.com-subdomains.txt"
+    }
+}
+
+test "existing directory detected" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tmp/existingdir")?
+        assert resolve_output_path("example.com", .Some("/tmp/existingdir"), .None, "-subdomains.txt") == "/tmp/existingdir/example.com-subdomains.txt"
+    }
 }
 
 test "ensure parent creates dirs" {

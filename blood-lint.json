@@ -1,0 +1,1 @@
+{ "allow": ["needless_clone", "bool_param_flag", "unwired_export"] }
