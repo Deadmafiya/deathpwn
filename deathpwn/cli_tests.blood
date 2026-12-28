@@ -13,17 +13,34 @@ test "parse flags" {
     assert a.query == "find subs for example.com"
 }
 
-test "run scan ports exits 1" {
+test "run decider failure exits 4" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
-        let code = run(["deathpwn", "scan", "ports", "on", "example.com"])?
-        assert code == 1u8
+        http.ClientStubCtrl.on_error(.Post, .Exact { path: "/v1/decisions" }, .Connect { detail: "refused" })
+        let code = run(["deathpwn", "find", "subs", "for", "example.com"])?
+        assert code == 4u8
+    }
+}
+
+test "run no input word exits 2" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"function":{"choice":"subfinder"},"input_word":{"choice":"None"}}}"#)
+        let code = run(["deathpwn", "find", "subs", "for", "example.com"])?
+        assert code == 2u8
     }
 }
 
 test "run dry run subdomain exits 0" {
     provide { std.sys.Host, http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_post("/api/chat", 200u16, r#"{"message":{"tool_calls":[{"function":{"name":"subfinder","arguments":{"domain":"example.com"}}}]}}"#)
+        http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"function":{"choice":"subfinder"},"input_word":{"choice":"4"}}}"#)
         let code = run(["deathpwn", "find", "subs", "for", "example.com", "--dry-run"])?
         assert code == 0u8
+    }
+}
+
+test "run invalid domain exits 2" {
+    provide { std.sys.Host, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"function":{"choice":"subfinder"},"input_word":{"choice":"4"}}}"#)
+        let code = run(["deathpwn", "find", "subs", "for", "123", "--dry-run"])?
+        assert code == 2u8
     }
 }
