@@ -35,6 +35,17 @@ priv fn escape_json_str(s: str) -> str {
             std.text.push(mut out, "\\n")
         } else if b == 13 {
             std.text.push(mut out, "\\r")
+        } else if b == 9 {
+            std.text.push(mut out, "\\t")
+        } else if b == 8 {
+            std.text.push(mut out, "\\b")
+        } else if b == 12 {
+            std.text.push(mut out, "\\f")
+        } else if b < 32 {
+            std.text.push(mut out, "\\u00")
+            let hex: str = "0123456789abcdef"
+            std.text.push(mut out, hex[(b >> 4).to_u64()..(b >> 4).to_u64() + 1].clone())
+            std.text.push(mut out, hex[(b & 15).to_u64()..(b & 15).to_u64() + 1].clone())
         } else {
             std.text.push(mut out, s[i..i + 1].clone())
         }
@@ -46,9 +57,10 @@ priv fn escape_json_str(s: str) -> str {
 priv fn build_request_body(user_text: str, model: str) -> str {
     let sys: str = "You are DeathPWN, a bug bounty assistant. You have two tools: 1) subfinder(domain: string, all_sources?: boolean) - passively discovers subdomains for a target domain. 2) dirb(target: string) - bruteforces directories/files on a website. The user may give a bare domain (example.com), a URL (https://example.com/path), or a host with port (example.com:8080). For BOTH tools, always extract the bare hostname: lowercase, no scheme, path, port, query, or fragment - e.g. https://Example.COM/path -> example.com. Use subfinder when user wants subdomains (keywords: subdomain, subdomains, subs, subfinder - typos like subomains ok). Use dirb when user wants directory bruteforce (keywords: dirb, directory bruteforce/brute force, directory scan, directory enumeration, discover directories, bruteforce directories). For port scanning (keywords: scan ports, nmap, port scan), HTTP probing (httpx), nuclei, or greetings like hello - do NOT call any tool; respond that you cannot do that."
     let esc_user: str = escape_json_str(user_text)
+    let esc_model: str = escape_json_str(model)
     let out: str = ""
     std.text.push(mut out, "{\"model\":\"")
-    std.text.push(mut out, model)
+    std.text.push(mut out, esc_model)
     std.text.push(mut out, "\",\"messages\":[{\"role\":\"system\",\"content\":\"")
     std.text.push(mut out, sys)
     std.text.push(mut out, "\"},{\"role\":\"user\",\"content\":\"")
@@ -80,20 +92,40 @@ priv fn parse_all_sources(args: str) -> bool {
 }
 
 priv fn normalize_args(name: str, args_raw: str) -> str {
+    if name != "subfinder" && name != "dirb" {
+        return args_raw.clone()
+    }
     let key: str = if name == "dirb" { "target" } else { "domain" }
     match extract_domain_from_tool_args(args_raw, key) {
+        .None => args_raw.clone(),
         .Some(norm) => {
-            if name == "subfinder" {
-                if parse_all_sources(args_raw) {
-                    "{\"domain\":\"${norm}\",\"all_sources\":true}"
-                } else {
-                    "{\"domain\":\"${norm}\"}"
+            let v: std.json.Value = try { std.json.Value.parse(args_raw)? } catch { std.json.Bad { .. } => { return args_raw.clone() } }
+            match v {
+                .Object { keys, values } => {
+                    let ob: std.json.ObjectBuilder = std.json.object()
+                    let n: u64 = keys.len()
+                    let m: u64 = values.len()
+                    let cnt: u64 = if n < m { n } else { m }
+                    let i: u64 = 0
+                    let found: bool = false
+                    while i < cnt {
+                        let k: str = keys.get(i)
+                        if k == key {
+                            ob.push(k, std.json.Value.Str { value: norm.clone() })
+                            found = true
+                        } else {
+                            ob.push(k, values.get(i).clone())
+                        }
+                        i += 1
+                    }
+                    if !found {
+                        ob.push(key, std.json.Value.Str { value: norm.clone() })
+                    }
+                    ob.finish().encode()
                 }
-            } else {
-                "{\"target\":\"${norm}\"}"
+                _ => args_raw.clone()
             }
         }
-        .None => args_raw.clone()
     }
 }
 
@@ -142,6 +174,50 @@ priv fn parse_content_tool_call(v: std.json.Value) -> Option<ToolCall> {
     .Some(ToolCall { name: name, arguments: final_args })
 }
 
+
+priv fn extract_json_object(s: str) -> Option<str> {
+    let n: u64 = s.len()
+    let start: u64 = n
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == 123 {
+            start = i
+            break
+        }
+        i += 1
+    }
+    if start >= n { return .None }
+    let depth: i64 = 0
+    let in_str: bool = false
+    let escape: bool = false
+    let j: u64 = start
+    while j < n {
+        let b: u8 = s.byte(j)
+        if in_str {
+            if escape {
+                escape = false
+            } else if b == 92 {
+                escape = true
+            } else if b == 34 {
+                in_str = false
+            }
+        } else {
+            if b == 34 {
+                in_str = true
+            } else if b == 123 {
+                depth += 1
+            } else if b == 125 {
+                depth -= 1
+                if depth == 0 {
+                    return .Some(s[start..j + 1].clone())
+                }
+            }
+        }
+        j += 1
+    }
+    .None
+}
+
 priv fn try_parse_tool_call(root: std.json.Value) -> Option<ToolCall> {
     let msg: std.json.Value = try { root.get("message")? } catch { NotFound { .. } => { return .None } }
     let from_tc: Option<ToolCall> = parse_tool_calls(msg)
@@ -155,7 +231,11 @@ priv fn try_parse_tool_call(root: std.json.Value) -> Option<ToolCall> {
         .None => ""
     }
     if content.is_empty() { return .None }
-    let content_val: std.json.Value = try { std.json.Value.parse(content)? } catch { std.json.Bad { .. } => { return .None } }
+    let json_str: str = match extract_json_object(content) {
+        .Some(s) => s,
+        .None => content.clone()
+    }
+    let content_val: std.json.Value = try { std.json.Value.parse(json_str)? } catch { std.json.Bad { .. } => { return .None } }
     parse_content_tool_call(content_val)
 }
 
