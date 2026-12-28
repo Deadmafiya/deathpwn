@@ -1,0 +1,71 @@
+namespace deathpwn.llm
+
+test "extract tool call from ollama body" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200u16, r#"{"message":{"tool_calls":[{"function":{"name":"subfinder","arguments":{"domain":"example.com"}}}]}}"#)
+        let r = call_llm("find subs for example.com", "openbmb/minicpm5:latest")?
+        let .Some(tc) = r else { assert false; return }
+        assert tc.name == "subfinder"
+    }
+}
+
+test "no tool call returns none" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200u16, r#"{"message":{"content":"hello"}}"#)
+        let r = call_llm("find subs for example.com", "openbmb/minicpm5:latest")?
+        assert r is .None
+    }
+}
+
+test "connection failure raises llm error" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_error(.Post, .Exact { path: "/api/chat" }, .Connect { detail: "refused" })
+        let failed: bool = try {
+            let _ = call_llm("find subs for example.com", "openbmb/minicpm5:latest")?
+            false
+        } catch {
+            LlmError { .. } => true
+        }
+        assert failed
+    }
+}
+
+test "json in content fallback" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200u16, r#"{"message":{"content":"{\"name\":\"dirb\",\"arguments\":{\"target\":\"example.com\"}}"}}"#)
+        let r = call_llm("brute force dirs on example.com", "openbmb/minicpm5:latest")?
+        let .Some(tc) = r else { assert false; return }
+        assert tc.name == "dirb"
+    }
+}
+
+test "url as domain normalized in tool call" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/api/chat", 200u16, r#"{"message":{"tool_calls":[{"function":{"name":"subfinder","arguments":{"domain":"https://Example.COM/path"}}}]}}"#)
+        let r = call_llm("find subs for https://example.com", "openbmb/minicpm5:latest")?
+        assert r is .Some(_)
+    }
+}
+
+test "fallback ports none" {
+    assert fallback_tool_call("scan ports on example.com") is .None
+}
+
+test "fallback subdomain" {
+    let r = fallback_tool_call("find subdomains in https://example.com")
+    let .Some(tc) = r else { assert false; return }
+    assert tc.name == "subfinder"
+    assert tc.arguments == "{\"domain\":\"example.com\"}"
+}
+
+test "fallback dirb prioritized" {
+    let r = fallback_tool_call("directory bruteforce on example.com")
+    let .Some(tc) = r else { assert false; return }
+    assert tc.name == "dirb"
+    assert tc.arguments == "{\"target\":\"example.com\"}"
+}
+
+test "extract domain from tool args" {
+    assert extract_domain_from_tool_args(r#"{"domain":"https://Example.COM/path"}"#, "domain") == .Some("example.com")
+    assert extract_domain_from_tool_args(r#"{"target":"example.com:8080"}"#, "target") == .Some("example.com")
+}

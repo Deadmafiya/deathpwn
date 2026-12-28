@@ -22,6 +22,14 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     let _wired_dirb_bin = deathpwn.config.dirb_bin()
     let _wired_output_dir = deathpwn.config.output_dir()
 
+    let _wired_llm_fallback = deathpwn.llm.fallback_tool_call("find subs for example.com")
+    let _wired_llm_extract = deathpwn.llm.extract_domain_from_tool_args("{\"domain\":\"https://Example.COM/path\"}", "domain")
+    if false {
+        provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+            let _ = try { deathpwn.llm.call_llm("", deathpwn.config.default_model())? } catch { deathpwn.llm.LlmError { .. } => .None }
+        }
+    }
+
     std.sys.Stdio.write_out("deathpwn 0.1.0\n")?
     0
 }

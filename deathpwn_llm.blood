@@ -1,0 +1,200 @@
+namespace deathpwn.llm
+
+@derive(std.Eq)
+pub struct ToolCall {
+    name: str,
+    arguments: str
+}
+
+pub struct LlmError {
+    message: str
+}
+
+pub fn extract_domain_from_tool_args(args: str, key: str) -> Option<str> {
+    let v: std.json.Value = try { std.json.Value.parse(args)? } catch { std.json.Bad { .. } => { return .None } }
+    let field_val: std.json.Value = try { v.get(key)? } catch { NotFound { .. } => { return .None } }
+    let raw: str = match field_val.as_str() {
+        .Some(s) => s,
+        .None => { return .None }
+    }
+    let norm: str = deathpwn.domain.normalize_domain(raw)
+    if deathpwn.domain.validate_domain(norm) { .Some(norm) } else { .None }
+}
+
+priv fn escape_json_str(s: str) -> str {
+    let out: str = ""
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b == 34 {
+            std.text.push(mut out, "\\\"")
+        } else if b == 92 {
+            std.text.push(mut out, "\\\\")
+        } else if b == 10 {
+            std.text.push(mut out, "\\n")
+        } else if b == 13 {
+            std.text.push(mut out, "\\r")
+        } else {
+            std.text.push(mut out, s[i..i + 1].clone())
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn build_request_body(user_text: str, model: str) -> str {
+    let sys: str = "You are DeathPWN, a bug bounty assistant. You have two tools: 1) subfinder(domain: string, all_sources?: boolean) - passively discovers subdomains for a target domain. 2) dirb(target: string) - bruteforces directories/files on a website. The user may give a bare domain (example.com), a URL (https://example.com/path), or a host with port (example.com:8080). For BOTH tools, always extract the bare hostname: lowercase, no scheme, path, port, query, or fragment - e.g. https://Example.COM/path -> example.com. Use subfinder when user wants subdomains (keywords: subdomain, subdomains, subs, subfinder - typos like subomains ok). Use dirb when user wants directory bruteforce (keywords: dirb, directory bruteforce/brute force, directory scan, directory enumeration, discover directories, bruteforce directories). For port scanning (keywords: scan ports, nmap, port scan), HTTP probing (httpx), nuclei, or greetings like hello - do NOT call any tool; respond that you cannot do that."
+    let esc_user: str = escape_json_str(user_text)
+    let out: str = ""
+    std.text.push(mut out, "{\"model\":\"")
+    std.text.push(mut out, model)
+    std.text.push(mut out, "\",\"messages\":[{\"role\":\"system\",\"content\":\"")
+    std.text.push(mut out, sys)
+    std.text.push(mut out, "\"},{\"role\":\"user\",\"content\":\"")
+    std.text.push(mut out, esc_user)
+    std.text.push(mut out, "\"}],\"tools\":[")
+    std.text.push(mut out, "{\"type\":\"function\",\"function\":{\"name\":\"subfinder\",\"description\":\"discover subdomains\",\"parameters\":{\"type\":\"object\",\"properties\":{\"domain\":{\"type\":\"string\"},\"all_sources\":{\"type\":\"boolean\"}},\"required\":[\"domain\"]}}},")
+    std.text.push(mut out, "{\"type\":\"function\",\"function\":{\"name\":\"dirb\",\"description\":\"directory bruteforce\",\"parameters\":{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"}},\"required\":[\"target\"]}}}]")
+    std.text.push(mut out, ",\"stream\":false,\"think\":false,\"keep_alive\":\"30m\",\"options\":{\"temperature\":0,\"num_predict\":128}}")
+    out
+}
+
+priv fn do_request(url: str, body: str) -> Option<(u16, str)> needs { http.Client } {
+    let req0: http.ClientRequest = http.ClientRequest.post(url)
+        .with_text_body(body)
+        .with_timeout(http.ClientTimeout { connect_ms: 12000, headers_ms: 12000, total_ms: 12000, idle_ms: 12000 })
+    let req: http.ClientRequest = try { req0.with_header("Content-Type", "application/json")? } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => { return .None } }
+    let r: http.ClientResponse = try { http.Client.execute(req)? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
+    let t: str = try { r.text()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => { return .None } }
+    .Some((r.status, t))
+}
+
+priv fn parse_all_sources(args: str) -> bool {
+    let v: std.json.Value = try { std.json.Value.parse(args)? } catch { std.json.Bad { .. } => { return false } }
+    let av: std.json.Value = try { v.get("all_sources")? } catch { NotFound { .. } => { return false } }
+    match av.as_bool() {
+        .Some(b) => b,
+        .None => false
+    }
+}
+
+priv fn normalize_args(name: str, args_raw: str) -> str {
+    let key: str = if name == "dirb" { "target" } else { "domain" }
+    match extract_domain_from_tool_args(args_raw, key) {
+        .Some(norm) => {
+            if name == "subfinder" {
+                if parse_all_sources(args_raw) {
+                    "{\"domain\":\"${norm}\",\"all_sources\":true}"
+                } else {
+                    "{\"domain\":\"${norm}\"}"
+                }
+            } else {
+                "{\"target\":\"${norm}\"}"
+            }
+        }
+        .None => args_raw.clone()
+    }
+}
+
+priv fn parse_tool_calls(obj: std.json.Value) -> Option<ToolCall> {
+    let arr: std.json.Value = try { obj.get("tool_calls")? } catch { NotFound { .. } => { return .None } }
+    let first: std.json.Value = try { arr.at(0)? } catch { NotFound { .. } => { return .None } }
+    let func: std.json.Value = try { first.get("function")? } catch { NotFound { .. } => { return .None } }
+    let name_val: std.json.Value = try { func.get("name")? } catch { NotFound { .. } => { return .None } }
+    let name: str = match name_val.as_str() {
+        .Some(s) => s,
+        .None => { return .None }
+    }
+    let args_opt: Option<std.json.Value> = try { .Some(func.get("arguments")?) } catch { NotFound { .. } => .None }
+    let args_raw: str = match args_opt {
+        .Some(v) => {
+            match v.as_str() {
+                .Some(s) => s,
+                .None => v.encode()
+            }
+        }
+        .None => "{}"
+    }
+    let final_args: str = normalize_args(name, args_raw)
+    .Some(ToolCall { name: name, arguments: final_args })
+}
+
+priv fn parse_content_tool_call(v: std.json.Value) -> Option<ToolCall> {
+    let tc: Option<ToolCall> = parse_tool_calls(v)
+    if tc is .Some(_) { return tc }
+    let name_val: std.json.Value = try { v.get("name")? } catch { NotFound { .. } => { return .None } }
+    let name: str = match name_val.as_str() {
+        .Some(s) => s,
+        .None => { return .None }
+    }
+    let args_opt2: Option<std.json.Value> = try { .Some(v.get("arguments")?) } catch { NotFound { .. } => .None }
+    let args_raw: str = match args_opt2 {
+        .Some(val) => {
+            match val.as_str() {
+                .Some(s) => s,
+                .None => val.encode()
+            }
+        }
+        .None => "{}"
+    }
+    let final_args: str = normalize_args(name, args_raw)
+    .Some(ToolCall { name: name, arguments: final_args })
+}
+
+priv fn try_parse_tool_call(root: std.json.Value) -> Option<ToolCall> {
+    let msg: std.json.Value = try { root.get("message")? } catch { NotFound { .. } => { return .None } }
+    let from_tc: Option<ToolCall> = parse_tool_calls(msg)
+    if from_tc is .Some(_) { return from_tc }
+    let content_opt: Option<std.json.Value> = try { .Some(msg.get("content")?) } catch { NotFound { .. } => .None }
+    let content: str = match content_opt {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s,
+            .None => ""
+        },
+        .None => ""
+    }
+    if content.is_empty() { return .None }
+    let content_val: std.json.Value = try { std.json.Value.parse(content)? } catch { std.json.Bad { .. } => { return .None } }
+    parse_content_tool_call(content_val)
+}
+
+pub fn call_llm(user_text: str, model: str) -> Option<ToolCall> needs { http.Client } fails { LlmError } {
+    let url: str = "http://127.0.0.1:11434/api/chat"
+    let body: str = build_request_body(user_text, model)
+    let result: Option<(u16, str)> = do_request(url, body)
+    if result is .None {
+        result = do_request(url, body)
+    }
+    match result {
+        .None => fail LlmError { message: "ollama request failed" },
+        .Some(pair) => {
+            let (status, resp_text) = pair
+            if status < 200 || status >= 300 {
+                fail LlmError { message: "ollama http status ${status}" }
+            }
+            let root: std.json.Value = try { std.json.Value.parse(resp_text)? } catch { std.json.Bad { .. } => fail LlmError { message: "invalid json response" } }
+            try_parse_tool_call(root)
+        }
+    }
+}
+
+pub fn fallback_tool_call(user_text: str) -> Option<ToolCall> {
+    if !deathpwn.domain.looks_like_any_tool_request(user_text) {
+        return .None
+    }
+    let is_dirb: bool = deathpwn.domain.looks_like_dirb_request(user_text)
+    let name: str = if is_dirb { "dirb" } else { "subfinder" }
+    let domain_opt: Option<str> = deathpwn.domain.extract_domain_from_text(user_text)
+    match domain_opt {
+        .None => .None,
+        .Some(d) => {
+            let args: str = if name == "dirb" {
+                "{\"target\":\"${d}\"}"
+            } else {
+                "{\"domain\":\"${d}\"}"
+            }
+            .Some(ToolCall { name: name, arguments: args })
+        }
+    }
+}
