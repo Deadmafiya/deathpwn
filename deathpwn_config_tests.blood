@@ -1,0 +1,76 @@
+namespace deathpwn.config
+
+test "defaults" {
+    provide { std.sys.Env.Test } {
+        assert model() == "openbmb/minicpm5:latest" || model().len() > 0
+        assert timeout_ms() >= 1
+        assert num_predict() == 128
+        assert !think()
+        assert ollama_host() == "http://127.0.0.1:11434"
+        assert api_key() == ""
+        assert keep_alive() == "30m"
+        assert subfinder_bin() == "subfinder"
+        assert dirb_bin() == "dirb"
+        assert output_dir() == ""
+        assert default_model() == "openbmb/minicpm5:latest"
+        assert system_prompt().len() > 0
+    }
+}
+
+test "aliases" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BASE_URL", "http://example:9999")
+        assert ollama_host() == "http://example:9999"
+
+        std.sys.Env.Test.set("API_KEY", "secret")
+        assert api_key() == "secret"
+
+        std.sys.Env.Test.set("MODEL_NAME", "mymodel")
+        assert model() == "mymodel"
+    }
+}
+
+test "canonical wins over alias" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_OLLAMA_HOST", "http://canon:1")
+        std.sys.Env.Test.set("BASE_URL", "http://alias:2")
+        assert ollama_host() == "http://canon:1"
+    }
+}
+
+test "truthy think" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_THINK", "true")
+        assert think()
+        std.sys.Env.Test.set("DEATHPWN_THINK", "0")
+        assert !think()
+    }
+}
+
+test "output_dir env" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_OUTPUT_DIR", "/tmp/out")
+        assert output_dir() == "/tmp/out"
+    }
+}
+
+test "timeout override" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_TIMEOUT", "5")
+        assert timeout_ms() == 5000
+    }
+}
+
+test "num_predict override" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_NUM_PREDICT", "64")
+        assert num_predict() == 64
+    }
+}
+
+test "system_prompt override" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("DEATHPWN_SYSTEM_PROMPT", "custom prompt")
+        assert system_prompt() == "custom prompt"
+    }
+}

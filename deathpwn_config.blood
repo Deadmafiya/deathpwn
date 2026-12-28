@@ -1,0 +1,120 @@
+namespace deathpwn.config
+
+priv fn env_first(names: Vec<str>) -> Option<str> needs { std.sys.Env } {
+    let i: u64 = 0
+    while i < names.len() {
+        match std.sys.Env.var(names[i]) {
+            .Some(v) => {
+                let t: str = std.text.trim(v)
+                if !t.is_empty() {
+                    return .Some(t)
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    .None
+}
+
+pub fn default_model() -> str {
+    "openbmb/minicpm5:latest"
+}
+
+pub fn ollama_host() -> str needs { std.sys.Env } {
+    match env_first(["DEATHPWN_OLLAMA_HOST", "DEATHPWN_BASE_URL", "BASE_URL"]) {
+        .Some(v) => v
+        .None => "http://127.0.0.1:11434"
+    }
+}
+
+pub fn model() -> str needs { std.sys.Env } {
+    match env_first(["DEATHPWN_MODEL", "DEATHPWN_MODEL_NAME", "MODEL_NAME"]) {
+        .Some(v) => v
+        .None => "openbmb/minicpm5:latest"
+    }
+}
+
+pub fn api_key() -> str needs { std.sys.Env } {
+    match env_first(["DEATHPWN_API_KEY", "DEATHPWN_API_TOKEN", "API_KEY"]) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+pub fn timeout_ms() -> u64 needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_TIMEOUT") {
+        .Some(v) => {
+            let t: str = std.text.trim(v)
+            if t.is_empty() { return 12000 }
+            let secs: u64 = try { std.num.parse_u64(t)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            if secs == 0 { return 12000 }
+            secs * 1000
+        }
+        .None => 12000
+    }
+}
+
+pub fn keep_alive() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_KEEP_ALIVE") {
+        .Some(v) => {
+            let t: str = std.text.trim(v)
+            if t.is_empty() { "30m" } else { t }
+        }
+        .None => "30m"
+    }
+}
+
+pub fn num_predict() -> u64 needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_NUM_PREDICT") {
+        .Some(v) => {
+            let t: str = std.text.trim(v)
+            if t.is_empty() { return 128 }
+            let n: u64 = try { std.num.parse_u64(t)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            if n == 0 { 128 } else { n }
+        }
+        .None => 128
+    }
+}
+
+pub fn think() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_THINK") {
+        .Some(v) => {
+            let t: str = std.text.lower(std.text.trim(v))
+            t == "1" || t == "true" || t == "yes" || t == "on"
+        }
+        .None => false
+    }
+}
+
+pub fn system_prompt() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_SYSTEM_PROMPT") {
+        .Some(v) => {
+            if std.text.trim(v).is_empty() {
+                default_system_prompt()
+            } else {
+                v
+            }
+        }
+        .None => default_system_prompt()
+    }
+}
+
+priv fn default_system_prompt() -> str {
+    "You are DeathPWN, a bug bounty assistant. You have two tools: 1) subfinder(domain: string, all_sources?: boolean) - passively discovers subdomains for a target domain. 2) dirb(target: string) - bruteforces directories/files on a website. The user may give a bare domain (example.com), a URL (https://example.com/path), or a host with port (example.com:8080). For BOTH tools, always extract the bare hostname: lowercase, no scheme, path, port, query, or fragment - e.g. https://Example.COM/path -> example.com. Use subfinder when user wants subdomains (keywords: subdomain, subdomains, subs, subfinder - typos like subomains ok). Use dirb when user wants directory bruteforce (keywords: dirb, directory bruteforce/brute force, directory scan, directory enumeration, discover directories, bruteforce directories). For port scanning (keywords: scan ports, nmap, port scan), HTTP probing (httpx), nuclei, or greetings like hello - do NOT call any tool; respond that you cannot do that."
+}
+
+pub fn subfinder_bin() -> str {
+    "subfinder"
+}
+
+pub fn dirb_bin() -> str {
+    "dirb"
+}
+
+pub fn output_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("DEATHPWN_OUTPUT_DIR") {
+        .Some(v) => std.text.trim(v)
+        .None => ""
+    }
+}

@@ -5,6 +5,20 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     let _wired_any = deathpwn.domain.looks_like_any_tool_request("")
     let _wired_resolve = deathpwn.output.resolve_output_path("example.com", .None, .None, "-subdomains.txt")
     deathpwn.output.ensure_parent("deathpwn-unused.txt")?
+
+    let _wired_ollama_host = deathpwn.config.ollama_host()
+    let _wired_model = deathpwn.config.model()
+    let _wired_default_model = deathpwn.config.default_model()
+    let _wired_api_key = deathpwn.config.api_key()
+    let _wired_timeout_ms = deathpwn.config.timeout_ms()
+    let _wired_keep_alive = deathpwn.config.keep_alive()
+    let _wired_num_predict = deathpwn.config.num_predict()
+    let _wired_think = deathpwn.config.think()
+    let _wired_system_prompt = deathpwn.config.system_prompt()
+    let _wired_subfinder_bin = deathpwn.config.subfinder_bin()
+    let _wired_dirb_bin = deathpwn.config.dirb_bin()
+    let _wired_output_dir = deathpwn.config.output_dir()
+
     std.sys.Stdio.write_out("deathpwn 0.1.0\n")?
     0
 }
