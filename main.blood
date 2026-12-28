@@ -30,6 +30,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
         }
     }
 
-    std.sys.Stdio.write_out("deathpwn 0.1.0\n")?
-    0
+    provide { http.Client.Host } {
+        deathpwn.cli.run(std.os.args())?
+    }
 }

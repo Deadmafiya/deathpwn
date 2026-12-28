@@ -1,0 +1,328 @@
+namespace deathpwn.cli
+
+pub struct Args {
+    query: str,
+    output: Option<str>,
+    output_dir: Option<str>,
+    all: bool,
+    dry_run: bool,
+    verbose: bool,
+    model: Option<str>
+}
+
+pub fn parse_args(argv: Vec<str>) -> Result<Args, str> {
+    let n: u64 = argv.len()
+    if n == 0 {
+        return .Err("deathpwn: error: query required")
+    }
+
+    let idx: u64 = 0
+    // Skip a leading program name token when present.
+    if n > 0 {
+        let first: str = argv[0].clone()
+        if first == "deathpwn" || first.ends_with("/deathpwn") || first.ends_with("\\deathpwn") {
+            idx = 1
+        }
+    }
+
+    let query_parts: Vec<str> = []
+    let output: Option<str> = .None
+    let output_dir: Option<str> = .None
+    let all: bool = false
+    let dry_run: bool = false
+    let verbose: bool = false
+    let model: Option<str> = .None
+
+    while idx < n {
+        let tok: str = argv[idx].clone()
+        if tok == "--dry-run" {
+            dry_run = true
+            idx += 1
+        } else if tok == "--verbose" || tok == "-v" {
+            verbose = true
+            idx += 1
+        } else if tok == "--all" {
+            all = true
+            idx += 1
+        } else if tok == "-o" || tok == "--output" {
+            idx += 1
+            if idx >= n {
+                return .Err("deathpwn: error: missing value for -o/--output")
+            }
+            output = .Some(argv[idx].clone())
+            idx += 1
+        } else if tok == "--output-dir" {
+            idx += 1
+            if idx >= n {
+                return .Err("deathpwn: error: missing value for --output-dir")
+            }
+            output_dir = .Some(argv[idx].clone())
+            idx += 1
+        } else if tok == "--model" {
+            idx += 1
+            if idx >= n {
+                return .Err("deathpwn: error: missing value for --model")
+            }
+            model = .Some(argv[idx].clone())
+            idx += 1
+        } else if tok == "--json" {
+            idx += 1
+        } else if tok == "--version" || tok == "--help" || tok == "-h" {
+            idx += 1
+        } else if tok.starts_with("-") {
+            return .Err("deathpwn: error: unknown flag ${tok}")
+        } else {
+            query_parts.push(tok.clone())
+            idx += 1
+        }
+    }
+
+    let query: str = std.text.join(query_parts, " ")
+    if std.text.trim(query).is_empty() {
+        return .Err("deathpwn: error: query required")
+    }
+
+    .Ok(Args {
+        query: query,
+        output: output,
+        output_dir: output_dir,
+        all: all,
+        dry_run: dry_run,
+        verbose: verbose,
+        model: model
+    })
+}
+
+priv fn get_str_field(json: str, key: str) -> str {
+    let v: std.json.Value = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => { return "" } }
+    let f: std.json.Value = try { v.get(key)? } catch { NotFound { .. } => { return "" } }
+    match f.as_str() {
+        .Some(s) => s.clone(),
+        .None => ""
+    }
+}
+
+priv fn get_bool_field(json: str, key: str) -> bool {
+    let v: std.json.Value = try { std.json.Value.parse(json)? } catch { std.json.Bad { .. } => { return false } }
+    let f: std.json.Value = try { v.get(key)? } catch { NotFound { .. } => { return false } }
+    match f.as_bool() {
+        .Some(b) => b,
+        .None => false
+    }
+}
+
+pub fn run(argv: Vec<str>) -> u8 needs { std.sys.Host, http.Client } fails { std.sys.IoError } {
+    // Early version/help handling.
+    let n: u64 = argv.len()
+    let i: u64 = 0
+    while i < n {
+        if argv[i] == "--version" {
+            std.sys.Stdio.write_out("deathpwn 0.1.0\n")?
+            return 0
+        }
+        if argv[i] == "--help" || argv[i] == "-h" {
+            std.sys.Stdio.write_out("usage: deathpwn <query...> [flags]\n")?
+            return 0
+        }
+        i += 1
+    }
+
+    let parsed: Result<Args, str> = parse_args(argv)
+    let args: Args = match parsed {
+        .Ok(a) => a,
+        .Err(msg) => {
+            std.sys.Stdio.write_out("${msg}\n")?
+            return 2
+        }
+    }
+
+    let query: str = std.text.trim(args.query.clone())
+    if query.is_empty() {
+        std.sys.Stdio.write_out("deathpwn: error: query required\n")?
+        return 2
+    }
+
+    let model: str = match args.model {
+        .Some(m) => {
+            let t: str = std.text.trim(m)
+            if t.is_empty() { deathpwn.config.model() } else { t }
+        }
+        .None => deathpwn.config.model()
+    }
+
+    // Call LLM.
+    let llm_failed: bool = false
+    let tool_call_opt: Option<deathpwn.llm.ToolCall> = .None
+    let call_res: Option<deathpwn.llm.ToolCall> = try {
+        deathpwn.llm.call_llm(query.clone(), model.clone())?
+    } catch {
+        deathpwn.llm.LlmError { .. } => { llm_failed = true; .None }
+    }
+    tool_call_opt = call_res
+
+    // Hallucination guard.
+    if tool_call_opt is .Some(_) {
+        if !deathpwn.domain.looks_like_any_tool_request(query.clone()) {
+            std.sys.Stdio.write_out("No matching tool for that request.\n")?
+            return 1
+        }
+    }
+
+    // Fallback.
+    if tool_call_opt is .None {
+        let fb: Option<deathpwn.llm.ToolCall> = deathpwn.llm.fallback_tool_call(query.clone())
+        tool_call_opt = fb
+    }
+
+    if tool_call_opt is .None {
+        if llm_failed && deathpwn.domain.looks_like_any_tool_request(query.clone()) {
+            std.sys.Stdio.write_out("LLM error\n")?
+            return 4
+        }
+        std.sys.Stdio.write_out("No matching tool for that request.\n")?
+        return 1
+    }
+
+    let .Some(tc) = tool_call_opt else {
+        std.sys.Stdio.write_out("No matching tool for that request.\n")?
+        return 1
+    }
+
+    let tool_name: str = tc.name.clone()
+    let args_str: str = tc.arguments.clone()
+
+    if tool_name != "subfinder" && tool_name != "dirb" {
+        std.sys.Stdio.write_out("Unknown tool ${tool_name}\n")?
+        return 3
+    }
+
+    let is_dirb: bool = tool_name == "dirb"
+
+    // Extract raw value.
+    let raw_value: str = ""
+    if is_dirb {
+        raw_value = get_str_field(args_str.clone(), "target")
+        if raw_value.is_empty() { raw_value = get_str_field(args_str.clone(), "domain") }
+        if raw_value.is_empty() { raw_value = get_str_field(args_str.clone(), "url") }
+    } else {
+        raw_value = get_str_field(args_str.clone(), "domain")
+        if raw_value.is_empty() { raw_value = get_str_field(args_str.clone(), "target") }
+        if raw_value.is_empty() { raw_value = get_str_field(args_str.clone(), "url") }
+    }
+
+    if is_dirb {
+        let target_host: str = deathpwn.domain.normalize_domain(raw_value.clone())
+        if target_host.is_empty() || !deathpwn.domain.validate_domain(target_host.clone()) {
+            std.sys.Stdio.write_out("Could not extract valid target from ${raw_value}\n")?
+            return 2
+        }
+
+        let output_path: str = deathpwn.output.resolve_output_path(target_host.clone(), args.output.clone(), args.output_dir.clone(), "-dirb.txt")
+
+        if args.dry_run {
+            std.sys.Stdio.write_out("DRY-RUN dirb https://${target_host}\n")?
+            std.sys.Stdio.write_out("Output: ${output_path}\n")?
+            return 0
+        }
+
+        std.sys.Stdio.write_out("Directory bruteforce for https://${target_host} via dirb -> ${output_path}\n")?
+
+        let count: u64 = 0
+        let tool_failed: bool = false
+        let interrupted: bool = false
+        let fail_msg: str = ""
+        count = try {
+            deathpwn.tools.run_tool("dirb", target_host.clone(), output_path.clone(), false, args.verbose)?
+        } catch {
+            deathpwn.tools.ToolNotFound { message, .. } => { fail_msg = message; tool_failed = true; 0 }
+            deathpwn.tools.ToolExecutionError { message, .. } => { fail_msg = message; tool_failed = true; 0 }
+            deathpwn.tools.ToolError { message, .. } => {
+                if message == "interrupted" {
+                    interrupted = true
+                } else {
+                    fail_msg = message
+                    tool_failed = true
+                }
+                0
+            }
+        }
+
+        if interrupted {
+            return 130
+        }
+        if tool_failed {
+            std.sys.Stdio.write_out("${fail_msg}\n")?
+            return 3
+        }
+
+        if count > 0 {
+            std.sys.Stdio.write_out("Found ${count} paths\n")?
+            std.sys.Stdio.write_out("Saved ${output_path}\n")?
+            return 0
+        }
+        std.sys.Stdio.write_out("No directories/files found\n")?
+        return 1
+    } else {
+        let domain_raw: str = raw_value.clone()
+        if std.text.trim(domain_raw.clone()).is_empty() {
+            std.sys.Stdio.write_out("Could not extract valid domain from ${domain_raw}\n")?
+            return 2
+        }
+
+        let domain: str = deathpwn.domain.normalize_domain(domain_raw.clone())
+        if !deathpwn.domain.validate_domain(domain.clone()) {
+            std.sys.Stdio.write_out("Could not extract valid domain from ${domain_raw}\n")?
+            return 2
+        }
+
+        let all_sources: bool = args.all
+        let llm_all: bool = get_bool_field(args_str.clone(), "all_sources")
+        if llm_all { all_sources = true }
+
+        let output_path: str = deathpwn.output.resolve_output_path(domain.clone(), args.output.clone(), args.output_dir.clone(), "-subdomains.txt")
+
+        if args.dry_run {
+            std.sys.Stdio.write_out("DRY-RUN subfinder -d ${domain}\n")?
+            std.sys.Stdio.write_out("Output: ${output_path}\n")?
+            return 0
+        }
+
+        std.sys.Stdio.write_out("Finding subdomains for ${domain} via subfinder -> ${output_path}\n")?
+
+        let count: u64 = 0
+        let tool_failed: bool = false
+        let interrupted: bool = false
+        let fail_msg: str = ""
+        count = try {
+            deathpwn.tools.run_tool("subfinder", domain.clone(), output_path.clone(), all_sources, args.verbose)?
+        } catch {
+            deathpwn.tools.ToolNotFound { message, .. } => { fail_msg = message; tool_failed = true; 0 }
+            deathpwn.tools.ToolExecutionError { message, .. } => { fail_msg = message; tool_failed = true; 0 }
+            deathpwn.tools.ToolError { message, .. } => {
+                if message == "interrupted" {
+                    interrupted = true
+                } else {
+                    fail_msg = message
+                    tool_failed = true
+                }
+                0
+            }
+        }
+
+        if interrupted {
+            return 130
+        }
+        if tool_failed {
+            std.sys.Stdio.write_out("${fail_msg}\n")?
+            return 3
+        }
+
+        if count > 0 {
+            std.sys.Stdio.write_out("Found ${count} subdomains\n")?
+            std.sys.Stdio.write_out("Saved ${output_path}\n")?
+            return 0
+        }
+        std.sys.Stdio.write_out("No subdomains found\n")?
+        return 1
+    }
+}
