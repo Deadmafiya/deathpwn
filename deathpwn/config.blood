@@ -112,6 +112,27 @@ pub fn dirb_bin() -> str {
     "dirb"
 }
 
+pub fn nvidia_api_key() -> str needs { std.sys.Env } {
+    match env_first(["NVIDIA_API_KEY", "DEATHPWN_NVIDIA_API_KEY", "DEATHPWN_API_KEY"]) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+pub fn nvidia_base_url() -> str needs { std.sys.Env } {
+    match env_first(["NVIDIA_BASE_URL", "DEATHPWN_NVIDIA_BASE_URL", "DEATHPWN_BASE_URL", "BASE_URL"]) {
+        .Some(v) => v
+        .None => "https://integrate.api.nvidia.com"
+    }
+}
+
+pub fn decider_model() -> str needs { std.sys.Env } {
+    match env_first(["DECIDER_MODEL", "DEATHPWN_DECIDER_MODEL", "DEATHPWN_MODEL", "MODEL_NAME"]) {
+        .Some(v) => v
+        .None => "perplexity-ai/pplx-decider-v1.3"
+    }
+}
+
 pub fn output_dir() -> str needs { std.sys.Env } {
     match std.sys.Env.var("DEATHPWN_OUTPUT_DIR") {
         .Some(v) => std.text.trim(v)

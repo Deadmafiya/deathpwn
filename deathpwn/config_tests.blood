@@ -74,3 +74,24 @@ test "system_prompt override" {
         assert system_prompt() == "custom prompt"
     }
 }
+
+test "nvidia defaults" {
+    provide { std.sys.Env.Test } {
+        assert nvidia_api_key() == ""
+        assert nvidia_base_url() == "https://integrate.api.nvidia.com"
+        assert decider_model() == "perplexity-ai/pplx-decider-v1.3"
+    }
+}
+
+test "nvidia aliases" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("NVIDIA_API_KEY", "secret")
+        assert nvidia_api_key() == "secret"
+
+        std.sys.Env.Test.set("NVIDIA_BASE_URL", "https://example.com")
+        assert nvidia_base_url() == "https://example.com"
+
+        std.sys.Env.Test.set("DECIDER_MODEL", "mymodel")
+        assert decider_model() == "mymodel"
+    }
+}
