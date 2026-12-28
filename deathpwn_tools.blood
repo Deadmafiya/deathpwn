@@ -97,29 +97,18 @@ pub fn run_tool(name: str, value: str, output: str, all_sources: bool, verbose: 
 
 priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError, ToolNotFound, ToolExecutionError } {
     let bin: str = "subfinder"
-    let argv: Vec<std.bytes.Bytes> = []
+    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+
+    let cmd: std.sys.Command = std.sys.command(bin)
     let cmds: Vec<str> = subfinder_command(domain, all_sources)
     let i: u64 = 0
     while i < cmds.len() {
-        let b: std.bytes.Bytes = std.bytes.Bytes.new()
-        b.push_str(cmds[i])
-        argv.push(b)
+        std.sys.arg(mut cmd, cmds[i])
         i += 1
     }
 
-    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move argv)
-    let stderr_path: str = "${output}.stderr"
-    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
-    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
-        stdin: std.sys.StdinMode.Null,
-        stdout: std.sys.Stream.Inherit,
-        stderr: std.sys.Stream.File { path: stderr_path },
-        own_group: false,
-        reset_sigpipe: true,
-    }
-
-    let child: std.sys.ReadPipeChild = try {
-        std.sys.spawn_stdout_raw(cmd, opts)?
+    let child: std.sys.PipeChild = try {
+        std.sys.spawn_stdin(cmd)?
     } catch {
         e => {
             if e.kind is .NotFound {
@@ -128,88 +117,92 @@ priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool
             fail ToolExecutionError { message: spawn_error_message(bin, e) }
         }
     }
+    std.sys.PipeChild.close_stdin(mut child)
 
     provide { std.sys.Signals.Live } {
         let sigs: Vec<std.sys.Signal> = []
         sigs.push(std.sys.Signal.Int)
-        let watcher: std.sys.SignalWatcher = try { std.sys.Signals.open(sigs)? } catch { e => { std.sys.ReadPipeChild.abort(move child); fail ToolExecutionError { message: "${e}" } } }
+        let watcher: std.sys.SignalWatcher = try { std.sys.Signals.open(sigs)? } catch { e => { std.sys.PipeChild.abort(move child); fail ToolExecutionError { message: "${e}" } } }
         defer { let _ = std.sys.SignalWatcher.close(move watcher) ?? () }
 
-    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    let pending: str = ""
-    let processed: u64 = 0
-    let count: u64 = 0
-    let file_content: str = ""
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let pending: str = ""
+        let processed: u64 = 0
+        let count: u64 = 0
+        let file_content: str = ""
 
-    loop {
-        let was_timeout: bool = false
-        let n: u64 = try {
-            std.sys.ReadPipeChild.read_within(mut child, mut buf, 100000000)?
-        } catch {
-            std.sys.IoError { kind, .. } => {
-                if kind is .TimedOut {
-                    was_timeout = true
-                    0u64
-                } else {
-                    std.sys.ReadPipeChild.abort(move child)
-                    fail ToolError { message: "failed to read subfinder output" }
+        loop {
+            let was_timeout: bool = false
+            let n: u64 = try {
+                std.sys.PipeChild.read_within(mut child, mut buf, 100000000)?
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind is .TimedOut {
+                        was_timeout = true
+                        0u64
+                    } else {
+                        std.sys.PipeChild.abort(move child)
+                        fail ToolExecutionError { message: "failed to read subfinder output" }
+                    }
                 }
             }
-        }
-        if was_timeout {
-            let got_sig: Option<std.sys.Signal> = provide { std.sys.Signals.Live } { try { std.sys.Signals.try_recv(watcher)? } catch { std.sys.IoError { .. } => .None } }
-            if got_sig is .Some(std.sys.Signal.Int) {
-                std.sys.ReadPipeChild.abort(move child)
-                fail ToolError { message: "interrupted" }
+            if was_timeout {
+                let got_sig: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(watcher)? } catch { std.sys.IoError { .. } => .None }
+                if got_sig is .Some(std.sys.Signal.Int) {
+                    std.sys.PipeChild.abort(move child)
+                    let _ = deathpwn.output.ensure_parent(output) ?? ()
+                    let _ = std.sys.Fs.write_atomic(output, file_content) ?? ()
+                    fail ToolError { message: "interrupted" }
+                }
+                continue
             }
-            continue
+            if n == 0 { break }
+            let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
+            processed = buf.len()
+            pending = "${pending}${chunk}"
+            loop {
+                let nl_idx: u64 = find_byte(pending, 10)
+                if nl_idx == pending.len() { break }
+                let line_raw: str = pending[0..nl_idx].clone()
+                pending = pending[nl_idx + 1..].clone()
+                let line: str = std.text.trim(line_raw)
+                if line.is_empty() { continue }
+                file_content = "${file_content}${line}\n"
+                count += 1
+            }
         }
-        if n == 0 { break }
-        let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
-        processed = buf.len()
-        pending = "${pending}${chunk}"
-        loop {
-            let nl_idx: u64 = find_byte(pending, 10)
-            if nl_idx == pending.len() { break }
-            let line_raw: str = pending[0..nl_idx].clone()
-            pending = pending[nl_idx + 1..].clone()
-            let line: str = std.text.trim(line_raw)
-            if line.is_empty() { continue }
-            file_content = "${file_content}${line}\n"
+
+        let rem: str = std.text.trim(pending)
+        if !rem.is_empty() {
+            file_content = "${file_content}${rem}\n"
             count += 1
         }
-    }
 
-    let rem: str = std.text.trim(pending)
-    if !rem.is_empty() {
-        file_content = "${file_content}${rem}\n"
-        count += 1
-    }
-
-    let exit: std.sys.Exit = try { std.sys.ReadPipeChild.close(move child)? } catch { e => fail ToolError { message: "${e}" } }
-    match exit {
-        std.sys.Exit.Code { code } => {
-            if code != 0u8 && count == 0 {
-                fail ToolError { message: "subfinder exited with code ${code}" }
+        let out: std.sys.Output = try { std.sys.PipeChild.close(move child)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        let stderr_text: str = out.stderr
+        match out.status {
+            std.sys.Exit.Code { code } => {
+                if code != 0u8 && count == 0 {
+                    fail ToolExecutionError { message: "subfinder exited with code ${code}: ${stderr_text}" }
+                }
             }
-        }
-        std.sys.Exit.Signal { number } => {
-            if count == 0 {
-                fail ToolError { message: "subfinder killed by signal ${number}" }
+            std.sys.Exit.Signal { number } => {
+                if count == 0 {
+                    fail ToolExecutionError { message: "subfinder killed by signal ${number}: ${stderr_text}" }
+                }
             }
+            std.sys.Exit.Unknown => {}
         }
-        std.sys.Exit.Unknown => {}
-    }
 
-    try { std.sys.Stdio.write_out(file_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
-    if count == 0 {
-        try { std.sys.Stdio.write_out("[!] No subdomains found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
-    }
+        try { std.sys.Stdio.write_out(file_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        if count == 0 {
+            try { std.sys.Stdio.write_out("[!] No subdomains found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        }
 
-    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolError { message: "${e}" } }
-    try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolError { message: "${e}" } }
+        try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolExecutionError { message: "${e}" } }
 
-    count
+        count
     }
 }
 
@@ -219,27 +212,13 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
     if url.is_empty() {
         fail ToolError { message: "Could not build URL from target ${target}" }
     }
+    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
 
-    let argv: Vec<std.bytes.Bytes> = []
-    let b0: std.bytes.Bytes = std.bytes.Bytes.new()
-    b0.push_str(bin)
-    argv.push(b0)
-    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
-    b1.push_str(url)
-    argv.push(b1)
+    let cmd: std.sys.Command = std.sys.command(bin)
+    std.sys.arg(mut cmd, url)
 
-    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move argv)
-    let stderr_path: str = "${output}.stderr"
-    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
-        stdin: std.sys.StdinMode.Null,
-        stdout: std.sys.Stream.Inherit,
-        stderr: std.sys.Stream.File { path: stderr_path },
-        own_group: false,
-        reset_sigpipe: true,
-    }
-
-    let child: std.sys.ReadPipeChild = try {
-        std.sys.spawn_stdout_raw(cmd, opts)?
+    let child: std.sys.PipeChild = try {
+        std.sys.spawn_stdin(cmd)?
     } catch {
         e => {
             if e.kind is .NotFound {
@@ -248,52 +227,67 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
             fail ToolExecutionError { message: spawn_error_message(bin, e) }
         }
     }
+    std.sys.PipeChild.close_stdin(mut child)
 
     provide { std.sys.Signals.Live } {
         let sigs: Vec<std.sys.Signal> = []
         sigs.push(std.sys.Signal.Int)
-        let watcher: std.sys.SignalWatcher = try { std.sys.Signals.open(sigs)? } catch { e => { std.sys.ReadPipeChild.abort(move child); fail ToolExecutionError { message: "${e}" } } }
+        let watcher: std.sys.SignalWatcher = try { std.sys.Signals.open(sigs)? } catch { e => { std.sys.PipeChild.abort(move child); fail ToolExecutionError { message: "${e}" } } }
         defer { let _ = std.sys.SignalWatcher.close(move watcher) ?? () }
 
-    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    let pending: str = ""
-    let processed: u64 = 0
-    let count: u64 = 0
-    let file_content: str = ""
-    let print_content: str = ""
+        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        let pending: str = ""
+        let processed: u64 = 0
+        let count: u64 = 0
+        let file_content: str = ""
+        let print_content: str = ""
 
-    loop {
-        let was_timeout: bool = false
-        let n: u64 = try {
-            std.sys.ReadPipeChild.read_within(mut child, mut buf, 100000000)?
-        } catch {
-            std.sys.IoError { kind, .. } => {
-                if kind is .TimedOut {
-                    was_timeout = true
-                    0u64
-                } else {
-                    std.sys.ReadPipeChild.abort(move child)
-                    fail ToolError { message: "failed to read dirb output" }
+        loop {
+            let was_timeout: bool = false
+            let n: u64 = try {
+                std.sys.PipeChild.read_within(mut child, mut buf, 100000000)?
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind is .TimedOut {
+                        was_timeout = true
+                        0u64
+                    } else {
+                        std.sys.PipeChild.abort(move child)
+                        fail ToolExecutionError { message: "failed to read dirb output" }
+                    }
+                }
+            }
+            if was_timeout {
+                let got_sig: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(watcher)? } catch { std.sys.IoError { .. } => .None }
+                if got_sig is .Some(std.sys.Signal.Int) {
+                    std.sys.PipeChild.abort(move child)
+                    let _ = deathpwn.output.ensure_parent(output) ?? ()
+                    let _ = std.sys.Fs.write_atomic(output, file_content) ?? ()
+                    fail ToolError { message: "interrupted" }
+                }
+                continue
+            }
+            if n == 0 { break }
+            let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
+            processed = buf.len()
+            pending = "${pending}${chunk}"
+            loop {
+                let nl_idx: u64 = find_byte(pending, 10)
+                if nl_idx == pending.len() { break }
+                let line_raw: str = pending[0..nl_idx].clone()
+                pending = pending[nl_idx + 1..].clone()
+                file_content = "${file_content}${line_raw}\n"
+                if is_dirb_hit(line_raw, target) {
+                    count += 1
+                    print_content = "${print_content}${line_raw}\n"
+                } else if verbose {
+                    print_content = "${print_content}${line_raw}\n"
                 }
             }
         }
-        if was_timeout {
-            let got_sig: Option<std.sys.Signal> = provide { std.sys.Signals.Live } { try { std.sys.Signals.try_recv(watcher)? } catch { std.sys.IoError { .. } => .None } }
-            if got_sig is .Some(std.sys.Signal.Int) {
-                std.sys.ReadPipeChild.abort(move child)
-                fail ToolError { message: "interrupted" }
-            }
-            continue
-        }
-        if n == 0 { break }
-        let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
-        processed = buf.len()
-        pending = "${pending}${chunk}"
-        loop {
-            let nl_idx: u64 = find_byte(pending, 10)
-            if nl_idx == pending.len() { break }
-            let line_raw: str = pending[0..nl_idx].clone()
-            pending = pending[nl_idx + 1..].clone()
+
+        if pending.len() > 0 {
+            let line_raw: str = pending.clone()
             file_content = "${file_content}${line_raw}\n"
             if is_dirb_hit(line_raw, target) {
                 count += 1
@@ -302,43 +296,32 @@ priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys
                 print_content = "${print_content}${line_raw}\n"
             }
         }
-    }
 
-    if pending.len() > 0 {
-        let line_raw: str = pending.clone()
-        file_content = "${file_content}${line_raw}\n"
-        if is_dirb_hit(line_raw, target) {
-            count += 1
-            print_content = "${print_content}${line_raw}\n"
-        } else if verbose {
-            print_content = "${print_content}${line_raw}\n"
-        }
-    }
-
-    let exit: std.sys.Exit = try { std.sys.ReadPipeChild.close(move child)? } catch { e => fail ToolError { message: "${e}" } }
-    match exit {
-        std.sys.Exit.Code { code } => {
-            if code != 0u8 && count == 0 {
-                fail ToolError { message: "dirb exited with code ${code}" }
+        let out: std.sys.Output = try { std.sys.PipeChild.close(move child)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        let stderr_text: str = out.stderr
+        match out.status {
+            std.sys.Exit.Code { code } => {
+                if code != 0u8 && code != 1u8 && count == 0 {
+                    fail ToolExecutionError { message: "dirb exited with code ${code}: ${stderr_text}" }
+                }
             }
-        }
-        std.sys.Exit.Signal { number } => {
-            if count == 0 {
-                fail ToolError { message: "dirb killed by signal ${number}" }
+            std.sys.Exit.Signal { number } => {
+                if count == 0 {
+                    fail ToolExecutionError { message: "dirb killed by signal ${number}: ${stderr_text}" }
+                }
             }
+            std.sys.Exit.Unknown => {}
         }
-        std.sys.Exit.Unknown => {}
-    }
 
-    try { std.sys.Stdio.write_out(print_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
-    if count == 0 {
-        try { std.sys.Stdio.write_out("[!] No directories/files found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
-    }
+        try { std.sys.Stdio.write_out(print_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        if count == 0 {
+            try { std.sys.Stdio.write_out("[!] No directories/files found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolExecutionError { message: "stdout write failed" } } }
+        }
 
-    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolError { message: "${e}" } }
-    try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolError { message: "${e}" } }
+        try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolExecutionError { message: "${e}" } }
+        try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolExecutionError { message: "${e}" } }
 
-    count
+        count
     }
 }
 
