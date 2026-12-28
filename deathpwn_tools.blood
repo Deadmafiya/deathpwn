@@ -1,0 +1,342 @@
+namespace deathpwn.tools
+
+pub struct ToolError {
+    message: str
+}
+
+pub fn subfinder_command(domain: str, all_sources: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("subfinder")
+    out.push("-d")
+    out.push(domain.clone())
+    out.push("-silent")
+    if all_sources {
+        out.push("-all")
+    }
+    out
+}
+
+pub fn dirb_url(target: str) -> str {
+    let s: str = std.text.trim(target)
+    if s.is_empty() { return "" }
+
+    if s.contains("://") {
+        let scheme_idx: u64 = find_substr(s, "://")
+        let rest_start: u64 = scheme_idx + 3
+        let rest: str = s[rest_start..].clone()
+
+        let end_idx: u64 = first_of(rest, 0, "/?#")
+        let hostport: str = if end_idx < rest.len() { rest[0..end_idx].clone() } else { rest.clone() }
+
+        let colon_idx: u64 = find_byte(hostport, 58)
+        let (host_raw, port): (str, str) = if colon_idx < hostport.len() {
+            let hr: str = hostport[0..colon_idx].clone()
+            let pr: str = hostport.clone()[colon_idx + 1..].clone()
+            (hr, pr)
+        } else {
+            (hostport.clone(), "")
+        }
+
+        let host: str = deathpwn.domain.normalize_domain(host_raw)
+        if host.is_empty() {
+            let fb: str = deathpwn.domain.normalize_domain(s)
+            if fb.is_empty() { return "" }
+            return "https://${fb}"
+        }
+        if port.is_empty() {
+            return "https://${host}"
+        }
+        return "https://${host}:${port}"
+    }
+
+    let host: str = deathpwn.domain.normalize_domain(s)
+    if host.is_empty() { return "" }
+    "https://${host}"
+}
+
+pub fn is_dirb_hit(line: str, target: str) -> bool {
+    let s: str = std.text.trim(line)
+    if s.is_empty() { return false }
+    if s.starts_with("+ ") { return true }
+    if s.starts_with("==> DIRECTORY:") { return true }
+    if s.starts_with("==>") { return true }
+
+    let low: str = std.text.lower(s)
+    let host: str = deathpwn.domain.normalize_domain(target)
+    if !host.is_empty() && low.contains(host) && low.contains("http") {
+        return true
+    }
+    false
+}
+
+pub fn run_tool(name: str, value: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    if name == "subfinder" {
+        return run_subfinder(value, output, all_sources, verbose)?
+    }
+    if name == "dirb" {
+        return run_dirb(value, output, verbose)?
+    }
+    fail ToolError { message: "unknown tool: ${name}" }
+}
+
+priv fn run_subfinder(domain: str, output: str, all_sources: bool, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    let bin: str = "subfinder"
+    let argv: Vec<std.bytes.Bytes> = []
+    let cmds: Vec<str> = subfinder_command(domain, all_sources)
+    let i: u64 = 0
+    while i < cmds.len() {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_str(cmds[i])
+        argv.push(b)
+        i += 1
+    }
+
+    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move argv)
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+
+    let child: std.sys.ReadPipeChild = try {
+        std.sys.spawn_stdout_raw(cmd, opts)?
+    } catch {
+        e => fail ToolError { message: spawn_error_message(bin, e) }
+    }
+
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pending: str = ""
+    let processed: u64 = 0
+    let count: u64 = 0
+    let file_content: str = ""
+    let read_err: Option<std.sys.IoError> = .None
+
+    read_err = try {
+        loop {
+            let n: u64 = std.sys.ReadPipeChild.read_some(mut child, mut buf)?
+            if n == 0 { break }
+            let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
+            processed = buf.len()
+            pending = "${pending}${chunk}"
+            loop {
+                let nl_idx: u64 = find_byte(pending, 10)
+                if nl_idx == pending.len() { break }
+                let line_raw: str = pending[0..nl_idx].clone()
+                pending = pending[nl_idx + 1..].clone()
+                let line: str = std.text.trim(line_raw)
+                if line.is_empty() { continue }
+                file_content = "${file_content}${line}\n"
+                count += 1
+            }
+        }
+        .None
+    } catch {
+        e => {
+            .Some(e)
+        }
+    }
+
+    if read_err is .Some(e) {
+        std.sys.ReadPipeChild.abort(move child)
+        fail ToolError { message: "failed to read subfinder output: ${e}" }
+    }
+
+    let rem: str = std.text.trim(pending)
+    if !rem.is_empty() {
+        file_content = "${file_content}${rem}\n"
+        count += 1
+    }
+
+    let exit: std.sys.Exit = try { std.sys.ReadPipeChild.close(move child)? } catch { e => fail ToolError { message: "${e}" } }
+    match exit {
+        std.sys.Exit.Code { code } => {
+            if code != 0u8 && code != 1u8 && count == 0 {
+                fail ToolError { message: "subfinder exited with code ${code}" }
+            }
+        }
+        std.sys.Exit.Signal { number } => {
+            if count == 0 {
+                fail ToolError { message: "subfinder killed by signal ${number}" }
+            }
+        }
+        std.sys.Exit.Unknown => {}
+    }
+
+    try { std.sys.Stdio.write_out(file_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
+    if count == 0 {
+        try { std.sys.Stdio.write_out("[!] No subdomains found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
+    }
+
+    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolError { message: "${e}" } }
+    try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolError { message: "${e}" } }
+
+    count
+}
+
+priv fn run_dirb(target: str, output: str, verbose: bool) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { ToolError } {
+    let bin: str = "dirb"
+    let url: str = dirb_url(target)
+    if url.is_empty() {
+        fail ToolError { message: "Could not build URL from target ${target}" }
+    }
+
+    let argv: Vec<std.bytes.Bytes> = []
+    let b0: std.bytes.Bytes = std.bytes.Bytes.new()
+    b0.push_str(bin)
+    argv.push(b0)
+    let b1: std.bytes.Bytes = std.bytes.Bytes.new()
+    b1.push_str(url)
+    argv.push(b1)
+
+    let cmd: std.sys.RawCommand = std.sys.RawCommand.new(move argv)
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+
+    let child: std.sys.ReadPipeChild = try {
+        std.sys.spawn_stdout_raw(cmd, opts)?
+    } catch {
+        e => fail ToolError { message: spawn_error_message(bin, e) }
+    }
+
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let pending: str = ""
+    let processed: u64 = 0
+    let count: u64 = 0
+    let file_content: str = ""
+    let print_content: str = ""
+    let read_err: Option<std.sys.IoError> = .None
+
+    read_err = try {
+        loop {
+            let n: u64 = std.sys.ReadPipeChild.read_some(mut child, mut buf)?
+            if n == 0 { break }
+            let chunk: str = std.text.from_utf8_lossy(buf.view_of()[processed..buf.len()])
+            processed = buf.len()
+            pending = "${pending}${chunk}"
+            loop {
+                let nl_idx: u64 = find_byte(pending, 10)
+                if nl_idx == pending.len() { break }
+                let line_raw: str = pending[0..nl_idx].clone()
+                pending = pending[nl_idx + 1..].clone()
+                file_content = "${file_content}${line_raw}\n"
+                if is_dirb_hit(line_raw, target) {
+                    count += 1
+                    print_content = "${print_content}${line_raw}\n"
+                } else if verbose {
+                    print_content = "${print_content}${line_raw}\n"
+                }
+            }
+        }
+        .None
+    } catch {
+        e => {
+            .Some(e)
+        }
+    }
+
+    if read_err is .Some(e) {
+        std.sys.ReadPipeChild.abort(move child)
+        fail ToolError { message: "failed to read dirb output: ${e}" }
+    }
+
+    if pending.len() > 0 {
+        let line_raw: str = pending.clone()
+        file_content = "${file_content}${line_raw}\n"
+        if is_dirb_hit(line_raw, target) {
+            count += 1
+            print_content = "${print_content}${line_raw}\n"
+        } else if verbose {
+            print_content = "${print_content}${line_raw}\n"
+        }
+    }
+
+    let exit: std.sys.Exit = try { std.sys.ReadPipeChild.close(move child)? } catch { e => fail ToolError { message: "${e}" } }
+    match exit {
+        std.sys.Exit.Code { code } => {
+            if code != 0u8 && code != 1u8 && count == 0 {
+                fail ToolError { message: "dirb exited with code ${code}" }
+            }
+        }
+        std.sys.Exit.Signal { number } => {
+            if count == 0 {
+                fail ToolError { message: "dirb killed by signal ${number}" }
+            }
+        }
+        std.sys.Exit.Unknown => {}
+    }
+
+    try { std.sys.Stdio.write_out(print_content)? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
+    if count == 0 {
+        try { std.sys.Stdio.write_out("[!] No directories/files found\n")? } catch { std.sys.IoError { kind, .. } => if kind is .BrokenPipe { () } else { fail ToolError { message: "stdout write failed" } } }
+    }
+
+    try { deathpwn.output.ensure_parent(output)? } catch { e => fail ToolError { message: "${e}" } }
+    try { std.sys.Fs.write_atomic(output, file_content)? } catch { e => fail ToolError { message: "${e}" } }
+
+    count
+}
+
+priv fn spawn_error_message(bin: str, e: std.sys.IoError) -> str {
+    if e.kind is .NotFound {
+        if bin == "subfinder" {
+            return "subfinder not found. Install: pacman -S subfinder"
+        }
+        return "dirb not found. Install: pacman -S dirb"
+    }
+    "${bin}: ${e}"
+}
+
+priv fn find_byte(s: str, b: u8) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == b { return i }
+        i += 1
+    }
+    n
+}
+
+priv fn find_substr(s: str, needle: str) -> u64 {
+    // returns index or s.len() if not found
+    let n: u64 = s.len()
+    let m: u64 = needle.len()
+    if m == 0 { return 0 }
+    if m > n { return n }
+    let i: u64 = 0
+    while i + m <= n {
+        let ok: bool = true
+        let j: u64 = 0
+        while j < m {
+            if s.byte(i + j) != needle.byte(j) { ok = false; break }
+            j += 1
+        }
+        if ok { return i }
+        i += 1
+    }
+    n
+}
+
+priv fn first_of(s: str, start: u64, chars: str) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = start
+    while i < n {
+        let b: u8 = s.byte(i)
+        let found: bool = false
+        let c: u64 = 0
+        while c < chars.len() {
+            if b == chars.byte(c) { found = true; break }
+            c += 1
+        }
+        if found { return i }
+        i += 1
+    }
+    n
+}
+

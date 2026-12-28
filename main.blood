@@ -5,6 +5,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
     let _wired_any = deathpwn.domain.looks_like_any_tool_request("")
     let _wired_resolve = deathpwn.output.resolve_output_path("example.com", .None, .None, "-subdomains.txt")
     deathpwn.output.ensure_parent("deathpwn-unused.txt")?
+    let _wired_subfinder_cmd = deathpwn.tools.subfinder_command("example.com", false)
+    let _wired_dirb_url = deathpwn.tools.dirb_url("example.com")
+    let _wired_dirb_hit = deathpwn.tools.is_dirb_hit("+ https://example.com/admin", "example.com")
 
     let _wired_ollama_host = deathpwn.config.ollama_host()
     let _wired_model = deathpwn.config.model()
