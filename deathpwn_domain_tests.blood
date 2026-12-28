@@ -1,0 +1,60 @@
+namespace deathpwn.domain
+
+test "normalize strips scheme/path/port/space" {
+    assert normalize_domain(" https://Example.COM/path ") == "example.com"
+    assert normalize_domain("example.com:8080") == "example.com"
+    assert normalize_domain("example.com.") == "example.com"
+    assert normalize_domain("") == ""
+}
+
+test "normalize extra" {
+    assert normalize_domain("https://example.com") == "example.com"
+    assert normalize_domain("https://example.com/path?q=1#frag") == "example.com"
+    assert normalize_domain("EXAMPLE.COM") == "example.com"
+    assert normalize_domain("https://Sub.Example.COM/") == "sub.example.com"
+    assert normalize_domain("http://example.com") == "example.com"
+    assert normalize_domain("https://sub.example.com:443/path?x=1#y") == "sub.example.com"
+    assert normalize_domain("   ") == ""
+    assert normalize_domain("https://") == ""
+}
+
+test "validate domain" {
+    assert validate_domain("example.com")
+    assert validate_domain("sub.example.com")
+    assert validate_domain("a-b.example.co.uk")
+    assert validate_domain("example123.com")
+    assert !validate_domain("")
+    assert !validate_domain("not a domain")
+    assert !validate_domain("http://")
+    assert !validate_domain("example")
+    assert !validate_domain(".com")
+    assert !validate_domain("example..com")
+    assert !validate_domain("-example.com")
+    assert !validate_domain("example-.com")
+    assert !validate_domain("example.com-")
+    assert !validate_domain("example.com.")
+    assert !validate_domain("${std.text.repeat("a", 64)}.com")
+    assert !validate_domain("${std.text.repeat("x", 254)}")
+    assert !validate_domain("example.c")
+}
+
+test "extract url first then bare" {
+    assert extract_domain_from_text("find subs in https://example.com/path") == .Some("example.com")
+    assert extract_domain_from_text("find subs for example.com") == .Some("example.com")
+    assert extract_domain_from_text("hello world") == .None
+}
+
+test "hints" {
+    assert looks_like_subdomain_request("find subdomains for example.com")
+    assert looks_like_subdomain_request("find subs for example.com")
+    assert !looks_like_subdomain_request("scan ports on example.com")
+    assert !looks_like_subdomain_request("hello world")
+    assert looks_like_dirb_request("start directory bruteforce on example.com")
+    assert looks_like_dirb_request("bruteforce directories on example.com")
+    assert looks_like_any_tool_request("find subdomains for example.com")
+    assert !looks_like_any_tool_request("scan ports on example.com")
+}
+
+test "fuzzy typo subomains routes" {
+    assert looks_like_subdomain_request("find subomains for example.com")
+}

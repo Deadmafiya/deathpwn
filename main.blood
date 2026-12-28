@@ -1,6 +1,8 @@
 namespace deathpwn
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let _wired_extract = deathpwn.domain.extract_domain_from_text("")
+    let _wired_any = deathpwn.domain.looks_like_any_tool_request("")
     std.sys.Stdio.write_out("deathpwn 0.1.0\n")?
     0
 }

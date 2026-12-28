@@ -1,0 +1,232 @@
+namespace deathpwn.domain
+
+pub fn normalize_domain(raw: str) -> str {
+    let s: str = std.text.trim(raw)
+    let s: str = std.text.lower(s)
+    if s.is_empty() { return "" }
+
+    if s.starts_with("https://") {
+        s = s[8..].clone()
+    } else if s.starts_with("http://") {
+        s = s[7..].clone()
+    }
+
+    let slash_idx: u64 = find_byte(s, 47)
+    if slash_idx < s.len() { s = s[0..slash_idx].clone() }
+
+    let colon_idx: u64 = find_byte(s, 58)
+    if colon_idx < s.len() { s = s[0..colon_idx].clone() }
+
+    let q_idx: u64 = find_byte(s, 63)
+    if q_idx < s.len() { s = s[0..q_idx].clone() }
+    let h_idx: u64 = find_byte(s, 35)
+    if h_idx < s.len() { s = s[0..h_idx].clone() }
+
+    s = std.text.trim(s)
+    let end: u64 = s.len()
+    while end > 0 && s.byte(end - 1) == 46 {
+        end -= 1
+    }
+    if end < s.len() { s = s[0..end].clone() }
+    s
+}
+
+priv fn find_byte(s: str, b: u8) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        if s.byte(i) == b { return i }
+        i += 1
+    }
+    n
+}
+
+pub fn validate_domain(domain: str) -> bool {
+    let n: u64 = domain.len()
+    if n == 0 || n > 253 { return false }
+    if domain.contains("..") { return false }
+
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = domain.byte(i)
+        let ok: bool = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45
+        if !ok { return false }
+        i += 1
+    }
+
+    let labels: Vec<str> = domain.split(".")
+    if labels.len() < 2 { return false }
+
+    let tld: str = labels[labels.len() - 1]
+    if tld.len() < 2 { return false }
+    let j: u64 = 0
+    while j < tld.len() {
+        let b: u8 = tld.byte(j)
+        if !(b >= 97 && b <= 122) { return false }
+        j += 1
+    }
+
+    let first: u8 = domain.byte(0)
+    if !((first >= 97 && first <= 122) || (first >= 48 && first <= 57)) { return false }
+    let last: u8 = domain.byte(n - 1)
+    if !(last >= 97 && last <= 122) { return false }
+
+    let li: u64 = 0
+    while li < labels.len() {
+        let lab: str = labels[li]
+        if lab.is_empty() { return false }
+        if lab.len() > 63 { return false }
+        if lab.byte(0) == 45 { return false }
+        if lab.byte(lab.len() - 1) == 45 { return false }
+        li += 1
+    }
+
+    true
+}
+
+pub fn extract_domain_from_text(text: str) -> Option<str> {
+    let low: str = std.text.lower(text)
+
+    let https_idx: Option<u64> = find_substr(low, "https://")
+    let http_idx: Option<u64> = find_substr(low, "http://")
+    let url_pos: Option<u64> = .None
+    let url_scheme_len: u64 = 0
+    if https_idx is .Some(i) {
+        url_pos = .Some(i)
+        url_scheme_len = 8
+    }
+    if http_idx is .Some(i) {
+        match url_pos {
+            .Some(p) => {
+                if i < p {
+                    url_pos = .Some(i)
+                    url_scheme_len = 7
+                }
+            }
+            .None => {
+                url_pos = .Some(i)
+                url_scheme_len = 7
+            }
+        }
+    }
+
+    if url_pos is .Some(pos) {
+        let rest_start: u64 = pos + url_scheme_len
+        let cand: str = ""
+        let i: u64 = rest_start
+        let n: u64 = text.len()
+        while i < n {
+            let b: u8 = text.byte(i)
+            if b == 32 || b == 9 || b == 10 || b == 13 { break }
+            if b >= 128 { break }
+            std.text.push_byte(mut cand, b)
+            i += 1
+        }
+        let norm: str = normalize_domain(cand)
+        if !norm.is_empty() { return .Some(norm) }
+    }
+
+    let parts: Vec<str> = text.split(" ")
+    let pi: u64 = 0
+    while pi < parts.len() {
+        let norm: str = normalize_domain(parts[pi])
+        if !norm.is_empty() && validate_domain(norm) {
+            return .Some(norm)
+        }
+        pi += 1
+    }
+    .None
+}
+
+priv fn find_substr(s: str, needle: str) -> Option<u64> {
+    try {
+        let i: u64 = std.text.find(s, needle)?
+        .Some(i)
+    } catch { NotFound { .. } => .None }
+}
+
+pub fn looks_like_subdomain_request(text: str) -> bool {
+    let low: str = std.text.lower(text)
+
+    if low.contains("subfinder") { return true }
+    let nospace: str = remove_spaces(low)
+    if nospace.contains("subdomain") { return true }
+    if contains_word(low, "subs") { return true }
+
+    let words: Vec<str> = collect_alpha_words(low)
+    let wi: u64 = 0
+    while wi < words.len() {
+        let w: str = words[wi]
+        if w.len() >= 3 {
+            if std.text.damerau_levenshtein(w, "subdomain", 2) is .Some(_) { return true }
+            if std.text.damerau_levenshtein(w, "subdomains", 2) is .Some(_) { return true }
+            if std.text.damerau_levenshtein(w, "subfinder", 2) is .Some(_) { return true }
+            if std.text.damerau_levenshtein(w, "subs", 1) is .Some(_) { return true }
+        }
+        wi += 1
+    }
+    false
+}
+
+pub fn looks_like_dirb_request(text: str) -> bool {
+    let low: str = std.text.lower(text)
+    let nospace: str = remove_spaces(low)
+    if nospace.contains("dirb") { return true }
+    if low.contains("director") {
+        if low.contains("brute") || low.contains("enum") || low.contains("scan") || low.contains("discover") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn looks_like_any_tool_request(text: str) -> bool {
+    looks_like_subdomain_request(text) || looks_like_dirb_request(text)
+}
+
+priv fn remove_spaces(s: str) -> str {
+    let out: str = ""
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b != 32 && b < 128 { std.text.push_byte(mut out, b) }
+        i += 1
+    }
+    out
+}
+
+priv fn contains_word(s: str, word: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    let cur: str = ""
+    while i <= n {
+        let b: u8 = if i < n { s.byte(i) } else { 0 }
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            std.text.push_byte(mut cur, b)
+        } else {
+            if cur == word { return true }
+            cur = ""
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn collect_alpha_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = 0
+    let cur: str = ""
+    while i <= n {
+        let b: u8 = if i < n { s.byte(i) } else { 0 }
+        if b >= 97 && b <= 122 {
+            std.text.push_byte(mut cur, b)
+        } else {
+            if !cur.is_empty() { out.push(cur.clone()) ; cur = "" }
+        }
+        i += 1
+    }
+    if !cur.is_empty() { out.push(cur) }
+    out
+}
