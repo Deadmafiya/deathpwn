@@ -1,34 +1,58 @@
 namespace deathpwn.config
 
-priv fn read_dotenv_value(key: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let path: str = match std.sys.Env.var("DEATHPWN_ENV_FILE") {
+priv fn dotenv_candidates() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    // explicit override
+    match std.sys.Env.var("DEATHPWN_ENV_FILE") {
         .Some(v) => {
             let t: str = std.text.trim(v)
-            if t.is_empty() { ".env" } else { t }
+            if !t.is_empty() { out.push(t) }
         }
-        .None => ".env"
+        .None => {}
     }
-    let text: str = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => { return .None }, std.Malformed { .. } => { return .None } }
-    let lines: Vec<str> = text.split("\n")
-    let i: u64 = 0
-    while i < lines.len() {
-        let line: str = std.text.trim(lines[i])
-        if !line.is_empty() && !line.starts_with("#") {
-            let eq_opt: Option<u64> = try { .Some(std.text.find(line, "=")?) } catch { std.NotFound { .. } => .None }
-            let eq: i64 = match eq_opt { .Some(v) => v.to_i64(), .None => -1 }
-            if eq >= 0 {
-                let k: str = std.text.trim(line[0..eq.to_u64()])
-                if k == key {
-                    let v: str = std.text.trim(line[(eq.to_u64() + 1)..])
-                    // strip surrounding quotes
-                    if v.len() >= 2 && (v.byte(0) == 34 || v.byte(0) == 39) && v.byte(0) == v.byte(v.len() - 1) {
-                        return .Some(v[1..v.len() - 1].clone())
-                    }
-                    return .Some(v)
-                }
+    out.push(".env".clone())
+    match std.sys.Env.var("HOME") {
+        .Some(h) => {
+            let t: str = std.text.trim(h)
+            if !t.is_empty() {
+                out.push(std.text.join([t.clone(), ".config", "deathpwn", ".env"], "/"))
+                out.push(std.text.join([t.clone(), ".deathpwn.env"], "/"))
             }
         }
-        i += 1
+        .None => {}
+    }
+    out
+}
+
+priv fn read_dotenv_value(key: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let paths: Vec<str> = dotenv_candidates()
+    let pi: u64 = 0
+    while pi < paths.len() {
+        let path: str = paths[pi]
+        let text: str = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => { pi += 1; continue }, std.Malformed { .. } => { pi += 1; continue } }
+        let lines: Vec<str> = text.split("\n")
+        let i: u64 = 0
+        while i < lines.len() {
+            let line: str = std.text.trim(lines[i])
+            if !line.is_empty() && !line.starts_with("#") {
+                let eq_opt: Option<u64> = try { .Some(std.text.find(line, "=")?) } catch { std.NotFound { .. } => .None }
+                let eq: i64 = match eq_opt { .Some(v) => v.to_i64(), .None => -1 }
+                if eq >= 0 {
+                    let k: str = std.text.trim(line[0..eq.to_u64()])
+                    if k == key {
+                        let v: str = std.text.trim(line[(eq.to_u64() + 1)..])
+                        if v.len() >= 2 && (v.byte(0) == 34 || v.byte(0) == 39) && v.byte(0) == v.byte(v.len() - 1) {
+                            return .Some(v[1..v.len() - 1].clone())
+                        }
+                        if !v.is_empty() {
+                            return .Some(v)
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        pi += 1
     }
     .None
 }
