@@ -1,27 +1,27 @@
 namespace deathpwn.config
 
 test "timeout default" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         assert timeout_ms() == 12000
     }
 }
 
 test "timeout override" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         std.sys.Env.Test.set("DEATHPWN_TIMEOUT", "5")
         assert timeout_ms() == 5000
     }
 }
 
 test "output_dir env" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         std.sys.Env.Test.set("DEATHPWN_OUTPUT_DIR", "/tmp/out")
         assert output_dir() == "/tmp/out"
     }
 }
 
-test "nvidia defaults" {
-    provide { std.sys.Env.Test } {
+test "nvidia defaults from env" {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         assert nvidia_api_key() == ""
         assert nvidia_base_url() == "https://integrate.api.nvidia.com"
         assert decider_model() == "perplexity-ai/pplx-decider-v1.3"
@@ -29,7 +29,7 @@ test "nvidia defaults" {
 }
 
 test "nvidia aliases" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         std.sys.Env.Test.set("NVIDIA_API_KEY", "secret")
         assert nvidia_api_key() == "secret"
 
@@ -42,12 +42,13 @@ test "nvidia aliases" {
 }
 
 test "canonical wins over alias (nvidia)" {
-    provide { std.sys.Env.Test } {
+    provide { std.sys.Env.Test, std.sys.Fs.Empty } {
         std.sys.Env.Test.set("NVIDIA_API_KEY", "canon")
         std.sys.Env.Test.set("DEATHPWN_API_KEY", "alias")
         assert nvidia_api_key() == "canon"
     }
 }
+
 
 test "bins" {
     assert subfinder_bin() == "subfinder"

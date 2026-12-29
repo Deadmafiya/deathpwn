@@ -55,7 +55,7 @@ priv fn tokenize(s: str) -> Vec<str> {
     out
 }
 
-priv fn build_url() -> str needs { std.sys.Env } {
+priv fn build_url() -> str needs { std.sys.Env, std.sys.Fs } {
     let base: str = std.text.trim(deathpwn.config.nvidia_base_url())
     while base.ends_with("/") {
         base = base[0..base.len() - 1].clone()
@@ -82,7 +82,7 @@ priv fn do_request(url: str, body: str, timeout_ms: u64, api_key: str) -> Option
     .Some((r.status, t))
 }
 
-priv fn build_function_body(state: str, criteria: str) -> str needs { std.sys.Env } {
+priv fn build_function_body(state: str, criteria: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let esc_state: str = escape_json_str(state)
     let esc_model: str = escape_json_str(deathpwn.config.decider_model())
     let crit: str = std.text.trim(criteria)
@@ -98,7 +98,7 @@ priv fn build_function_body(state: str, criteria: str) -> str needs { std.sys.En
     out
 }
 
-priv fn build_input_word_body(state: str, expected_type: str, word_count: u64) -> str needs { std.sys.Env } {
+priv fn build_input_word_body(state: str, expected_type: str, word_count: u64) -> str needs { std.sys.Env, std.sys.Fs } {
     let esc_state: str = escape_json_str(state)
     let esc_model: str = escape_json_str(deathpwn.config.decider_model())
     let esc_type: str = escape_json_str(expected_type)
@@ -143,7 +143,7 @@ priv fn build_input_word_body(state: str, expected_type: str, word_count: u64) -
     out
 }
 
-pub fn decide_function(state: str, functions: Vec<str>, criteria: str) -> Result<str, DeciderError> needs { http.Client, std.sys.Env } {
+pub fn decide_function(state: str, functions: Vec<str>, criteria: str) -> Result<str, DeciderError> needs { http.Client, std.sys.Env, std.sys.Fs } {
     let url: str = build_url()
     let body: str = build_function_body(state.clone(), criteria.clone())
     let tmo: u64 = deathpwn.config.timeout_ms()
@@ -185,7 +185,7 @@ pub fn decide_function(state: str, functions: Vec<str>, criteria: str) -> Result
     }
 }
 
-pub fn decide_input_word(state: str, expected_type: str, word_count: u64) -> Result<Option<u64>, DeciderError> needs { http.Client, std.sys.Env } {
+pub fn decide_input_word(state: str, expected_type: str, word_count: u64) -> Result<Option<u64>, DeciderError> needs { http.Client, std.sys.Env, std.sys.Fs } {
     let url: str = build_url()
     let body: str = build_input_word_body(state.clone(), expected_type.clone(), word_count)
     let tmo: u64 = deathpwn.config.timeout_ms()

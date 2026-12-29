@@ -1,9 +1,53 @@
 namespace deathpwn.config
 
-priv fn env_first(names: Vec<str>) -> Option<str> needs { std.sys.Env } {
+priv fn read_dotenv_value(key: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path: str = match std.sys.Env.var("DEATHPWN_ENV_FILE") {
+        .Some(v) => {
+            let t: str = std.text.trim(v)
+            if t.is_empty() { ".env" } else { t }
+        }
+        .None => ".env"
+    }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => { return .None }, std.Malformed { .. } => { return .None } }
+    let lines: Vec<str> = text.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let line: str = std.text.trim(lines[i])
+        if !line.is_empty() && !line.starts_with("#") {
+            let eq_opt: Option<u64> = try { .Some(std.text.find(line, "=")?) } catch { std.NotFound { .. } => .None }
+            let eq: i64 = match eq_opt { .Some(v) => v.to_i64(), .None => -1 }
+            if eq >= 0 {
+                let k: str = std.text.trim(line[0..eq.to_u64()])
+                if k == key {
+                    let v: str = std.text.trim(line[(eq.to_u64() + 1)..])
+                    // strip surrounding quotes
+                    if v.len() >= 2 && (v.byte(0) == 34 || v.byte(0) == 39) && v.byte(0) == v.byte(v.len() - 1) {
+                        return .Some(v[1..v.len() - 1].clone())
+                    }
+                    return .Some(v)
+                }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn env_first(names: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let i: u64 = 0
     while i < names.len() {
+        // shell env first
         match std.sys.Env.var(names[i]) {
+            .Some(v) => {
+                let t: str = std.text.trim(v)
+                if !t.is_empty() {
+                    return .Some(t)
+                }
+            }
+            .None => {}
+        }
+        // then .env file
+        match read_dotenv_value(names[i]) {
             .Some(v) => {
                 let t: str = std.text.trim(v)
                 if !t.is_empty() {
@@ -17,34 +61,39 @@ priv fn env_first(names: Vec<str>) -> Option<str> needs { std.sys.Env } {
     .None
 }
 
-pub fn timeout_ms() -> u64 needs { std.sys.Env } {
-    match std.sys.Env.var("DEATHPWN_TIMEOUT") {
-        .Some(v) => {
-            let t: str = std.text.trim(v)
-            if t.is_empty() { return 12000 }
-            let secs: u64 = try { std.num.parse_u64(t)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
-            if secs == 0 { return 12000 }
-            secs * 1000
+pub fn timeout_ms() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let v: Option<str> = std.sys.Env.var("DEATHPWN_TIMEOUT")
+    let raw: str = match v {
+        .Some(x) => x
+        .None => {
+            match read_dotenv_value("DEATHPWN_TIMEOUT") {
+                .Some(y) => y
+                .None => ""
+            }
         }
-        .None => 12000
     }
+    let t: str = std.text.trim(raw)
+    if t.is_empty() { return 12000 }
+    let secs: u64 = try { std.num.parse_u64(t)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if secs == 0 { return 12000 }
+    secs * 1000
 }
 
-pub fn nvidia_api_key() -> str needs { std.sys.Env } {
+pub fn nvidia_api_key() -> str needs { std.sys.Env, std.sys.Fs } {
     match env_first(["NVIDIA_API_KEY", "DEATHPWN_NVIDIA_API_KEY", "DEATHPWN_API_KEY"]) {
         .Some(v) => v
         .None => ""
     }
 }
 
-pub fn nvidia_base_url() -> str needs { std.sys.Env } {
+pub fn nvidia_base_url() -> str needs { std.sys.Env, std.sys.Fs } {
     match env_first(["NVIDIA_BASE_URL", "DEATHPWN_NVIDIA_BASE_URL", "DEATHPWN_BASE_URL", "BASE_URL"]) {
         .Some(v) => v
         .None => "https://integrate.api.nvidia.com"
     }
 }
 
-pub fn decider_model() -> str needs { std.sys.Env } {
+pub fn decider_model() -> str needs { std.sys.Env, std.sys.Fs } {
     match env_first(["DECIDER_MODEL", "DEATHPWN_DECIDER_MODEL", "DEATHPWN_MODEL", "MODEL_NAME"]) {
         .Some(v) => v
         .None => "perplexity-ai/pplx-decider-v1.3"
@@ -63,9 +112,16 @@ pub fn nmap_bin() -> str {
     "nmap"
 }
 
-pub fn output_dir() -> str needs { std.sys.Env } {
-    match std.sys.Env.var("DEATHPWN_OUTPUT_DIR") {
-        .Some(v) => std.text.trim(v)
-        .None => ""
+pub fn output_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let v: Option<str> = std.sys.Env.var("DEATHPWN_OUTPUT_DIR")
+    let raw: str = match v {
+        .Some(x) => x
+        .None => {
+            match read_dotenv_value("DEATHPWN_OUTPUT_DIR") {
+                .Some(y) => y
+                .None => ""
+            }
+        }
     }
+    std.text.trim(raw)
 }

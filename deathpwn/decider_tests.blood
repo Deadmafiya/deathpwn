@@ -1,7 +1,7 @@
 namespace deathpwn.decider
 
 test "decide function parses choice" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"function":{"choice":"dirb"}}}"#)
         let name = decide_function("brute force dirs on example.com", ["subfinder", "dirb"], r#"{"subfinder":"subs","dirb":"dirs"}"#)?
         assert name == "dirb"
@@ -9,7 +9,7 @@ test "decide function parses choice" {
 }
 
 test "decide function unknown choice errors" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"function":{"choice":"nmap"}}}"#)
         let failed: bool = try {
             let _ = decide_function("x", ["subfinder", "dirb"], r#"{}"#)?
@@ -22,7 +22,7 @@ test "decide function unknown choice errors" {
 }
 
 test "decide function connection failure" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_error(.Post, .Exact { path: "/v1/decisions" }, .Connect { detail: "refused" })
         let failed: bool = try {
             let _ = decide_function("x", ["subfinder"], r#"{}"#)?
@@ -35,7 +35,7 @@ test "decide function connection failure" {
 }
 
 test "decide function bad status" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 500u16, "boom")
         let failed: bool = try {
             let _ = decide_function("x", ["subfinder"], r#"{}"#)?
@@ -48,7 +48,7 @@ test "decide function bad status" {
 }
 
 test "decide input word parses index" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"input_word":{"choice":"2"}}}"#)
         let opt = decide_input_word("find subs for example.com", "domain", 3u64)?
         let .Some(idx) = opt else { assert false; return }
@@ -57,7 +57,7 @@ test "decide input word parses index" {
 }
 
 test "decide input word none" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"input_word":{"choice":"None"}}}"#)
         let opt = decide_input_word("find subs for example.com", "domain", 3u64)?
         assert opt is .None
@@ -65,7 +65,7 @@ test "decide input word none" {
 }
 
 test "decide input word out of range" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"input_word":{"choice":"5"}}}"#)
         let failed: bool = try {
             let _ = decide_input_word("a b c", "domain", 3u64)?
@@ -78,7 +78,7 @@ test "decide input word out of range" {
 }
 
 test "decide input word invalid" {
-    provide { http.Client.Stub(.empty()), std.sys.Env.Test } {
+    provide { http.Client.Stub(.empty()), std.sys.Env.Test, std.sys.Fs.Empty } {
         http.ClientStubCtrl.on_post("/v1/decisions", 200u16, r#"{"answers":{"input_word":{"choice":"abc"}}}"#)
         let failed: bool = try {
             let _ = decide_input_word("a b c", "domain", 3u64)?
