@@ -7,8 +7,7 @@ dist/
 *.so
 *.dylib
 
-# Compiled binary
-/deathpwn
+# Compiled binary (built to target/)
 
 # Misc
 .DS_Store
